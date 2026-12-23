@@ -1,0 +1,523 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.json
+import std.testing
+
+fun ExpectOk[T](t: ^testing.Test, r: T ! OpenApiError, label: String) -> T {
+	match r {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(label + ": " + e.ToString())
+			panic "unreachable"
+		}
+	}
+}
+
+fun ExpectErrKind[T](t: ^testing.Test, r: T ! OpenApiError, expected: String, label: String) {
+	match r {
+		.Ok(_) => t.Fail(label + ": expected error '" + expected + "' but got Ok")
+		.Err(e) => t.Equal(e.kind.ToString(), expected, label + " kind")
+	}
+}
+
+fun FindSubstr(hay: String, needle: String) -> I64 {
+	let nLen = needle.Len()
+	if nLen == 0 { return 0 }
+	let limit = hay.Len() - nLen
+	var i: I64 = 0
+	for i <= limit {
+		var ok = true
+		var j: I64 = 0
+		for j < nLen {
+			if hay.ByteAt(i + j) != needle.ByteAt(j) {
+				ok = false
+				break
+			}
+			j += 1
+		}
+		if ok { return i }
+		i += 1
+	}
+	-1
+}
+
+fun StrictParseJson(t: ^testing.Test, src: String, label: String) -> json.JsonValue {
+	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: 256 }
+	match json.ParseWith(src, opts) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(label + ": strict JSON parse failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+}
+
+fun MakeStringSchema(desc: String) -> json.JsonValue {
+	let obj: Map[String, json.JsonValue] = [:]
+	obj.Set("type", json.JsonValue.Str("string"))
+	if desc.Len() > 0 {
+		obj.Set("description", json.JsonValue.Str(desc))
+	}
+	json.JsonValue.Obj(obj)
+}
+
+fun MakeIntSchema() -> json.JsonValue {
+	let obj: Map[String, json.JsonValue] = [:]
+	obj.Set("type", json.JsonValue.Str("integer"))
+	obj.Set("format", json.JsonValue.Str("int64"))
+	json.JsonValue.Obj(obj)
+}
+
+fun MakeUserSchema() -> json.JsonValue {
+	let props: Map[String, json.JsonValue] = [:]
+	props.Set("id", MakeIntSchema())
+	props.Set("name", MakeStringSchema("Display name"))
+	props.Set("email", MakeStringSchema("Email address"))
+	let req: List[json.JsonValue] = [json.JsonValue.Str("id"), json.JsonValue.Str("name")]
+	let obj: Map[String, json.JsonValue] = [:]
+	obj.Set("type", json.JsonValue.Str("object"))
+	obj.Set("properties", json.JsonValue.Obj(props))
+	obj.Set("required", json.JsonValue.Arr(req))
+	json.JsonValue.Obj(obj)
+}
+
+fun BuildLargeDoc(numPaths: I64, numSchemas: I64, reverse: Bool) -> OpenApiDoc {
+	var doc = OpenApiDoc.New("Large Stress API", "1.0.0")
+	_ = doc.AddServer("https://api.example.com/v1", "Production")
+	_ = doc.AddTag("resources", "Resource endpoints")
+	_ = doc.AddBearerAuth("bearerAuth")
+	var si: I64 = 0
+	for si < numSchemas {
+		let idx = if reverse { numSchemas - 1 - si } else { si }
+		let sName = "Model_" + idx.ToString()
+		_ = doc.AddSchema(sName, MakeUserSchema())
+		si += 1
+	}
+	let methods: List[String] = ["get", "post", "put", "delete"]
+	var pi: I64 = 0
+	for pi < numPaths {
+		let idx = if reverse { numPaths - 1 - pi } else { pi }
+		let path = "/api/v1/items/" + idx.ToString() + "/{id}"
+		let schemaIdx = idx % numSchemas
+		let schemaName = "Model_" + schemaIdx.ToString()
+		var mi: I64 = 0
+		for mi < methods.Len() {
+			let mIdx = if reverse { methods.Len() - 1 - mi } else { mi }
+			let m = methods[mIdx]
+			let res: Map[String, Response] = [:]
+			res.Set("200", Response.JsonRef("OK", schemaName))
+			var op = Operation{
+				operationId: m + "_item_" + idx.ToString()
+				summary: "Op " + m + " " + idx.ToString()
+				tags: ["resources"]
+				parameters: [Parameter.PathParam("id", "Item ID", MakeStringSchema(""))]
+				responses: res
+				security: [SecurityRequirement{ name: "bearerAuth" }]
+			}
+			if m == "post" || m == "put" {
+				op.requestBody = .Some(RequestBody.JsonRef("Payload", true, schemaName))
+			}
+			_ = doc.AddOperation(m, path, op)
+			mi += 1
+		}
+		pi += 1
+	}
+	doc
+}
+
+// Layer 3 --race test placed FIRST in file (C19).
+@Test
+fun TestConcurrentBuildAndRenderRace(t: ^testing.Test) {
+	let workerCount: I64 = 4
+	let itersPerWorker: I64 = 200
+	let handles: List[Task[I64]] = []
+	var w: I64 = 0
+	for w < workerCount {
+		let wid = w
+		let h = spawn {
+			var okCount: I64 = 0
+			var iter: I64 = 0
+			for iter < itersPerWorker {
+				var doc = OpenApiDoc.New("Worker API " + wid.ToString(), "1.0.0")
+				let sOk = match doc.AddBearerAuth("jwt") {
+					.Ok(_) => true
+					.Err(_) => false
+				}
+				let schOk = match doc.AddSchema("User", MakeUserSchema()) {
+					.Ok(_) => true
+					.Err(_) => false
+				}
+				let res: Map[String, Response] = [:]
+				res.Set("200", Response.JsonRef("User object", "User"))
+				let op = Operation{
+					operationId: "getUser_" + wid.ToString() + "_" + iter.ToString()
+					summary: "Fetch user"
+					parameters: [Parameter.PathParam("id", "User ID", MakeIntSchema())]
+					responses: res
+					security: [SecurityRequirement{ name: "jwt" }]
+				}
+				let opOk = match doc.AddOperation("GET", "/users/{id}", op) {
+					.Ok(_) => true
+					.Err(_) => false
+				}
+				let jsonOk = match doc.ToJson() {
+					.Ok(s) => s.Contains("\"openapi\":\"3.1.0\"")
+					.Err(_) => false
+				}
+				let htmlOk = match RenderSwaggerHtml("/openapi.json", "API Docs " + wid.ToString(), "/static/swagger-ui.js") {
+					.Ok(html) => html.Contains("SwaggerUIBundle")
+					.Err(_) => false
+				}
+				if sOk && schOk && opOk && jsonOk && htmlOk {
+					okCount += 1
+				}
+				iter += 1
+			}
+			okCount
+		}
+		handles.Push(h)
+		w += 1
+	}
+	var total: I64 = 0
+	w = 0
+	for w < handles.Len() {
+		total += handles[w].Join()
+		w += 1
+	}
+	t.Equal(total, workerCount * itersPerWorker, "all concurrent builds succeeded")
+}
+
+// Layer 1: Full CRUD + Auth + Schema $ref + Strict JSON parse + Determinism.
+@Test
+fun TestFullCrudSpecAndDeterminism(t: ^testing.Test) {
+	var doc = OpenApiDoc.New("RuoYi Lin API", "1.0.0")
+	doc.info.summary = "Enterprise RBAC API"
+	doc.info.description = "管理后台接口规范"
+	doc.info.contact = .Some(Contact{
+		name: "Platform"
+		url: "https://example.com"
+		email: "api@example.com"
+	})
+	doc.info.license = .Some(License{ name: "Apache 2.0"; identifier: "Apache-2.0" })
+	ExpectOk(t, doc.AddServer("https://{env}.example.com/api", "Templated server"), "server")
+	ExpectOk(t, doc.AddServer("/api/v1", "Relative server"), "rel server")
+	ExpectOk(t, doc.AddTag("users", "用户管理"), "tag users")
+	ExpectOk(t, doc.AddBearerAuth("bearerAuth"), "bearer")
+	ExpectOk(t, doc.AddApiKeyAuth("apiKey", "X-API-Key"), "apikey")
+	ExpectOk(t, doc.AddSchema("User", MakeUserSchema()), "schema User")
+
+	let listRes: Map[String, Response] = [:]
+	let listSchema: Map[String, json.JsonValue] = [:]
+	listSchema.Set("type", json.JsonValue.Str("array"))
+	listSchema.Set("items", SchemaRef("User"))
+	listRes.Set("200", Response.Json("User list", json.JsonValue.Obj(listSchema)))
+	ExpectOk(t, doc.AddOperation("GET", "/users", Operation{
+		operationId: "listUsers"
+		summary: "List users"
+		tags: ["users"]
+		parameters: [Parameter.QueryParam("page", "Page index", false, MakeIntSchema()), Parameter.HeaderParam("X-Trace-Id", "Trace header", false, MakeStringSchema("")), Parameter.CookieParam("session", "Session cookie", false, MakeStringSchema(""))]
+		responses: listRes
+		security: [SecurityRequirement{ name: "bearerAuth"; scopes: ["users:read"] }]
+	}), "GET /users")
+
+	let createRes: Map[String, Response] = [:]
+	createRes.Set("201", Response.JsonRef("Created", "User"))
+	ExpectOk(t, doc.AddOperation("post", "/users", Operation{
+		operationId: "createUser"
+		summary: "Create user"
+		tags: ["users"]
+		requestBody: .Some(RequestBody.JsonRef("New user", true, "User"))
+		responses: createRes
+		security: [SecurityRequirement{ name: "apiKey" }]
+	}), "POST /users")
+
+	let getRes: Map[String, Response] = [:]
+	getRes.Set("200", Response.JsonRef("User found", "User"))
+	getRes.Set("404", Response.Ok("Not found"))
+	ExpectOk(t, doc.AddOperation("Get", "/users/{id}", Operation{
+		operationId: "getUser"
+		summary: "Get user by ID"
+		tags: ["users"]
+		parameters: [Parameter.PathParam("id", "User ID", MakeIntSchema())]
+		responses: getRes
+	}), "GET /users/{id}")
+
+	let delRes: Map[String, Response] = [:]
+	delRes.Set("204", Response.Ok("Deleted"))
+	ExpectOk(t, doc.AddOperation("DELETE", "/users/{id}", Operation{
+		operationId: "deleteUser"
+		summary: "Delete user"
+		parameters: [Parameter.PathParam("id", "User ID", MakeIntSchema())]
+		responses: delRes
+		deprecated: true
+	}), "DELETE /users/{id}")
+
+	let out = ExpectOk(t, doc.ToJson(), "ToJson")
+	let parsed = StrictParseJson(t, out, "strict parse CRUD")
+	match parsed.GetStr("openapi") {
+		.Some(v) => t.Equal(v, "3.1.0", "openapi version")
+		.None => t.Fail("missing openapi field")
+	}
+	t.Equal(out.Contains("\"管理后台接口规范\""), true, "UTF-8 CJK description preserved")
+	t.Equal(out.Contains("\"$ref\":\"#/components/schemas/User\""), true, "$ref emitted")
+	t.Equal(out.Contains("\"bearerFormat\":\"JWT\""), true, "bearer auth emitted")
+	t.Equal(out.Contains("\"X-API-Key\""), true, "apikey header emitted")
+
+	let pretty = ExpectOk(t, doc.ToJsonPretty(2), "ToJsonPretty")
+	t.Equal(pretty.Contains("\n  \"info\":"), true, "pretty indent present")
+	_ = StrictParseJson(t, pretty, "strict parse pretty")
+
+	// Minimal empty doc is valid OpenAPI 3.1.0.
+	let minDoc = OpenApiDoc.New("Minimal", "0.1.0")
+	let minJson = ExpectOk(t, minDoc.ToJson(), "minimal ToJson")
+	t.Equal(minJson, "{\"info\":{\"title\":\"Minimal\",\"version\":\"0.1.0\"},\"openapi\":\"3.1.0\",\"paths\":{}}", "minimal canonical JSON")
+}
+
+// Layer 3: Large document stress (100 paths x 4 methods = 400 ops) + deterministic ordering.
+@Test
+fun TestLargeDoc100Paths4MethodsStress(t: ^testing.Test) {
+	let fwd = BuildLargeDoc(100, 50, false)
+	let rev = BuildLargeDoc(100, 50, true)
+	let fwdJson = ExpectOk(t, fwd.ToJson(), "fwd ToJson")
+	let revJson = ExpectOk(t, rev.ToJson(), "rev ToJson")
+	t.Equal(fwdJson, revJson, "deterministic JSON regardless of insertion order")
+	let parsed = StrictParseJson(t, fwdJson, "strict parse 100x4 doc")
+	match parsed.GetObj("paths") {
+		.Some(p) => t.Equal(p.Len(), 100, "100 paths emitted")
+		.None => t.Fail("missing paths object")
+	}
+	match parsed.GetObj("components") {
+		.Some(c) => {
+			match c.Get("schemas") {
+				.Some(s) => t.Equal(s.Len(), 50, "50 schemas emitted")
+				.None => t.Fail("missing schemas")
+			}
+		}
+		.None => t.Fail("missing components")
+	}
+}
+
+// Layer 1 + Layer 2: Swagger UI HTML rendering & XSS neutralization.
+@Test
+fun TestSwaggerHtmlAndXssDefense(t: ^testing.Test) {
+	let html = ExpectOk(t, RenderSwaggerHtml("/openapi.json", "My API Docs", "/assets/swagger-ui-bundle.js"), "render offline html")
+	t.Equal(html.Contains("<!DOCTYPE html>"), true, "doctype present")
+	t.Equal(html.Contains("src=\"/assets/swagger-ui-bundle.js\""), true, "offline script url")
+	t.Equal(html.Contains("url: \"\\/openapi.json\""), true, "escaped spec url in JS")
+
+	// Lin cyan editorial inline theme assertions (21b §2.2).
+	t.Equal(html.Contains("<style>"), true, "inline style tag present")
+	t.Equal(html.Contains("</style>"), true, "inline style tag closed")
+	t.Equal(html.Contains("#0EA5E9"), true, "primary cyan accent token")
+	t.Equal(html.Contains("#06B6D4"), true, "secondary cyan accent token")
+	t.Equal(html.Contains("#F8FAFC"), true, "light background surface token")
+	t.Equal(html.Contains("#FFFFFF"), true, "card surface token")
+	t.Equal(html.Contains("#E2E8F0"), true, "border token")
+	t.Equal(html.Contains("#0F172A"), true, "primary text token")
+	t.Equal(html.Contains("#64748B"), true, "muted text token")
+	t.Equal(html.Contains("10px"), true, "card radius token")
+	t.Equal(html.Contains("6px"), true, "button radius token")
+	t.Equal(html.Contains("line-height: 1.45"), true, "editorial line height")
+	t.Equal(html.Contains(".swagger-ui .topbar { display: none; }"), true, "default green topbar hidden")
+	t.Equal(html.Contains(".opblock-summary-method"), true, "method badge selector present")
+	t.Equal(html.Contains("ui-monospace"), true, "monospace font for method badges")
+	t.Equal(html.Contains(".opblock-get"), true, "GET method badge rule")
+	t.Equal(html.Contains(".opblock-post"), true, "POST method badge rule")
+	t.Equal(html.Contains(".opblock-put"), true, "PUT method badge rule")
+	t.Equal(html.Contains(".opblock-delete"), true, "DELETE method badge rule")
+	t.Equal(html.Contains(".opblock-patch"), true, "PATCH method badge rule")
+
+	// Zero external brand logos or external asset URLs in default offline render.
+	t.Equal(html.Contains("<img"), false, "no img logo tags")
+	t.Equal(html.Contains("<svg"), false, "no inline svg logo")
+	t.Equal(html.Contains("https://"), false, "no hardcoded external https URLs")
+	t.Equal(html.Contains("http://"), false, "no hardcoded external http URLs")
+	t.Equal(html.Contains("swagger.io"), false, "no swagger.io brand link")
+
+	let withCss = ExpectOk(t, RenderSwaggerHtmlWith(SwaggerHtmlOptions{
+		specUrl: "https://api.example.com/openapi.json"
+		title: "Docs"
+		scriptUrl: "https://cdn.example.com/swagger-ui.js"
+		cssUrl: "https://cdn.example.com/swagger-ui.css"
+		domId: "api-root"
+	}), "render with css")
+	t.Equal(withCss.Contains("href=\"https://cdn.example.com/swagger-ui.css\""), true, "css link present")
+	t.Equal(withCss.Contains("id=\"api-root\""), true, "custom dom id")
+	t.Equal(withCss.Contains("<style>"), true, "inline style override kept after cssUrl")
+	let cssLinkPos = FindSubstr(withCss, "swagger-ui.css")
+	let styleTagPos = FindSubstr(withCss, "<style>")
+	t.Equal(cssLinkPos >= 0 && styleTagPos > cssLinkPos, true, "inline style overrides external cssUrl")
+
+	// Script breakout payload in title must never produce raw <script> or </script>.
+	let xssTitle = "</script><script>alert(1)</script> \"quoted\" 'single' & <tag>"
+	let safeHtml = ExpectOk(t, RenderSwaggerHtml("/openapi.json", xssTitle, "/swagger.js"), "xss title escaped")
+	t.Equal(safeHtml.Contains("<script>alert(1)</script>"), false, "no injected script tag")
+	t.Equal(safeHtml.Contains("</script><script>"), false, "no script breakout")
+	t.Equal(safeHtml.Contains("&lt;/script&gt;&lt;script&gt;"), true, "html title escaped")
+	t.Equal(safeHtml.Contains("\\u0026lt;\\/script\\u0026gt;"), true, "js title double-escaped")
+
+	// Dangerous schemes and CRLF rejected.
+	let badUrls: List[String] = ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "  JaVaScRiPt:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:msgbox(1)", "file:///etc/passwd", "//evil.example.com/xss.js", "/ok\r\nInjected: header", "/ok\nline2", "/ok\0nul", "relative/without/prefix.js", ""]
+	var i: I64 = 0
+	for i < badUrls.Len() {
+		let u = badUrls[i]
+		ExpectErrKind(t, RenderSwaggerHtml(u, "Docs", "/swagger.js"), "invalid url", "specUrl bad[" + i.ToString() + "]")
+		ExpectErrKind(t, RenderSwaggerHtml("/openapi.json", "Docs", u), "invalid url", "scriptUrl bad[" + i.ToString() + "]")
+		i += 1
+	}
+	ExpectErrKind(t, RenderSwaggerHtmlWith(SwaggerHtmlOptions{
+		specUrl: "/openapi.json"
+		title: "Docs"
+		scriptUrl: "/swagger.js"
+		cssUrl: "javascript:alert(1)"
+	}), "invalid url", "cssUrl javascript rejected")
+	ExpectErrKind(t, RenderSwaggerHtml("/openapi.json", "Bad\r\nTitle", "/swagger.js"), "invalid spec", "title CRLF rejected")
+	ExpectErrKind(t, RenderSwaggerHtmlWith(SwaggerHtmlOptions{
+		specUrl: "/openapi.json"
+		title: "Docs"
+		scriptUrl: "/swagger.js"
+		domId: "bad\"id"
+	}), "invalid spec", "domId injection rejected")
+}
+
+// Layer 2: Adversarial spec validation (duplicates, path params, refs, methods, limits).
+@Test
+fun TestAdversarialSpecValidationAndLimits(t: ^testing.Test) {
+	var doc = OpenApiDoc.New("Sec API", "1.0.0")
+	ExpectErrKind(t, doc.AddServer("javascript:alert(1)", "bad"), "invalid url", "server javascript rejected")
+	ExpectErrKind(t, doc.AddServer("https://a.com\r\nX-Bad: 1", "bad"), "invalid url", "server CRLF rejected")
+	ExpectErrKind(t, doc.AddSchema("bad/name", MakeStringSchema("")), "invalid spec", "bad schema name")
+	ExpectOk(t, doc.AddSchema("ok_name", MakeStringSchema("")), "ok schema name")
+	ExpectErrKind(t, doc.AddSchema("ok_name", MakeStringSchema("")), "invalid spec", "dup schema name")
+
+	var d2 = OpenApiDoc.New("Validate API", "1.0.0")
+	let okRes: Map[String, Response] = [:]
+	okRes.Set("200", Response.Ok("OK"))
+
+	// Malformed path templates & HTTP methods.
+	ExpectErrKind(t, d2.AddOperation("TRACE2", "/a", Operation{ responses: okRes }), "invalid spec", "invalid method")
+	ExpectErrKind(t, d2.AddOperation("GET", "no-slash", Operation{ responses: okRes }), "invalid spec", "missing leading slash")
+	ExpectErrKind(t, d2.AddOperation("GET", "/u/{}", Operation{ responses: okRes }), "invalid spec", "empty path param")
+	ExpectErrKind(t, d2.AddOperation("GET", "/u/{id", Operation{ responses: okRes }), "invalid spec", "unclosed brace")
+	ExpectErrKind(t, d2.AddOperation("GET", "/u/id}", Operation{ responses: okRes }), "invalid spec", "unmatched close brace")
+	ExpectErrKind(t, d2.AddOperation("GET", "/u/{a{b}}", Operation{ responses: okRes }), "invalid spec", "nested brace")
+	ExpectErrKind(t, d2.AddOperation("GET", "/u/{id}/{id}", Operation{ responses: okRes }), "invalid spec", "duplicate path param")
+	ExpectErrKind(t, d2.AddOperation("GET", "/u?q=1", Operation{ responses: okRes }), "invalid spec", "query in path")
+
+	// Duplicate (method, path) and duplicate operationId.
+	ExpectOk(t, d2.AddOperation("GET", "/items", Operation{ operationId: "op1"; responses: okRes }), "first GET /items")
+	ExpectErrKind(t, d2.AddOperation("get", "/items", Operation{ operationId: "op2"; responses: okRes }), "duplicate operation", "dup method+path")
+	ExpectErrKind(t, d2.AddOperation("POST", "/items", Operation{ operationId: "op1"; responses: okRes }), "duplicate operation", "dup operationId")
+
+	// Missing declared path parameter.
+	var d3 = OpenApiDoc.New("MissingParam", "1.0.0")
+	ExpectOk(t, d3.AddOperation("GET", "/users/{id}", Operation{ responses: okRes }), "add missing param op")
+	ExpectErrKind(t, d3.Validate(), "invalid spec", "missing {id} param caught")
+
+	// Path parameter with required = false.
+	var d4 = OpenApiDoc.New("OptionalPathParam", "1.0.0")
+	ExpectOk(t, d4.AddOperation("GET", "/users/{id}", Operation{
+		parameters: [Parameter{ name: "id"; location: .Path; required: false }]
+		responses: okRes
+	}), "add optional path param")
+	ExpectErrKind(t, d4.Validate(), "invalid spec", "path param required=false rejected")
+
+	// Dangling $ref and unknown security scheme.
+	var d5 = OpenApiDoc.New("DanglingRef", "1.0.0")
+	let badRes: Map[String, Response] = [:]
+	badRes.Set("200", Response.JsonRef("Bad", "DoesNotExist"))
+	ExpectOk(t, d5.AddOperation("GET", "/x", Operation{ responses: badRes }), "add dangling ref op")
+	ExpectErrKind(t, d5.Validate(), "invalid spec", "dangling schemaRef rejected")
+
+	var d6 = OpenApiDoc.New("UnknownSec", "1.0.0")
+	ExpectOk(t, d6.AddOperation("GET", "/x", Operation{
+		responses: okRes
+		security: [SecurityRequirement{ name: "missingAuth" }]
+	}), "add unknown sec op")
+	ExpectErrKind(t, d6.Validate(), "invalid spec", "unknown security scheme rejected")
+
+	// Boundary clamping: maxPaths, maxSchemas, maxUrlLen, maxTitleLen, maxJsonDepth.
+	let tight = OpenApiLimits{
+		maxPaths: 2
+		maxSchemas: 2
+		maxUrlLen: 12
+		maxTitleLen: 5
+		maxJsonDepth: 3
+	}
+	var dl = OpenApiDoc.NewWithLimits("Hello", "1.0.0", tight)
+	ExpectOk(t, dl.AddSchema("A", MakeStringSchema("")), "schema 1/2")
+	ExpectOk(t, dl.AddSchema("B", MakeStringSchema("")), "schema 2/2")
+	ExpectErrKind(t, dl.AddSchema("C", MakeStringSchema("")), "limit exceeded", "schema 3/2 rejected")
+	ExpectOk(t, dl.AddOperation("GET", "/p1", Operation{ responses: okRes }), "path 1/2")
+	ExpectOk(t, dl.AddOperation("POST", "/p1", Operation{ responses: okRes }), "2nd method on existing path allowed")
+	ExpectOk(t, dl.AddOperation("GET", "/p2", Operation{ responses: okRes }), "path 2/2")
+	ExpectErrKind(t, dl.AddOperation("GET", "/p3", Operation{ responses: okRes }), "limit exceeded", "path 3/2 rejected")
+	ExpectOk(t, dl.Validate(), "exact limit doc passes")
+
+	_ = ExpectOk(t, RenderSwaggerHtmlWith(SwaggerHtmlOptions{
+		specUrl: "/12345678901"
+		title: "12345"
+		scriptUrl: "/s.js"
+		limits: tight
+	}), "exact url and title limit passes")
+	ExpectErrKind(t, RenderSwaggerHtmlWith(SwaggerHtmlOptions{
+		specUrl: "/123456789012"
+		title: "12345"
+		scriptUrl: "/s.js"
+		limits: tight
+	}), "limit exceeded", "specUrl maxUrlLen+1 rejected")
+	ExpectErrKind(t, RenderSwaggerHtmlWith(SwaggerHtmlOptions{
+		specUrl: "/12345"
+		title: "123456"
+		scriptUrl: "/s.js"
+		limits: tight
+	}), "limit exceeded", "title maxTitleLen+1 rejected")
+
+	// JSON nesting depth clamp: depth 3 passes, depth 4 rejected.
+	let leaf: Map[String, json.JsonValue] = [:]
+	leaf.Set("type", json.JsonValue.Str("string"))
+	let lvl2: Map[String, json.JsonValue] = [:]
+	lvl2.Set("a", json.JsonValue.Obj(leaf))
+	let lvl3: Map[String, json.JsonValue] = [:]
+	lvl3.Set("b", json.JsonValue.Obj(lvl2))
+	let lvl4: Map[String, json.JsonValue] = [:]
+	lvl4.Set("c", json.JsonValue.Obj(lvl3))
+
+	var ddOk = OpenApiDoc.NewWithLimits("OkD", "1.0.0", tight)
+	ExpectOk(t, ddOk.AddSchema("Depth3", json.JsonValue.Obj(lvl3)), "add depth 3")
+	ExpectOk(t, ddOk.Validate(), "depth 3 passes maxJsonDepth=3")
+	_ = ExpectOk(t, ddOk.ToJson(), "depth 3 ToJson succeeds")
+
+	var ddBad = OpenApiDoc.NewWithLimits("BadD", "1.0.0", tight)
+	ExpectOk(t, ddBad.AddSchema("Depth4", json.JsonValue.Obj(lvl4)), "add depth 4")
+	ExpectErrKind(t, ddBad.Validate(), "limit exceeded", "depth 4 rejected maxJsonDepth=3")
+
+	// Non-finite float rejected.
+	var dNan = OpenApiDoc.New("NaNDoc", "1.0.0")
+	let nanObj: Map[String, json.JsonValue] = [:]
+	nanObj.Set("bad", json.JsonValue.Float(0.0 / 0.0))
+	ExpectOk(t, dNan.AddSchema("BadFloat", json.JsonValue.Obj(nanObj)), "add nan schema")
+	ExpectErrKind(t, dNan.Validate(), "invalid spec", "NaN float rejected")
+	// Empty responses rejected.
+	var dEmpty = OpenApiDoc.New("EmptyResp", "1.0.0")
+	ExpectOk(t, dEmpty.AddOperation("GET", "/e", Operation{}), "add empty resp op")
+	ExpectErrKind(t, dEmpty.Validate(), "invalid spec", "empty responses rejected")
+	// Direct field mutation empty title / version rejected.
+	let dNoTitle = OpenApiDoc.New("", "1.0.0")
+	ExpectErrKind(t, dNoTitle.Validate(), "invalid spec", "empty title rejected")
+	let dNoVer = OpenApiDoc.New("Title", "")
+	ExpectErrKind(t, dNoVer.Validate(), "invalid spec", "empty version rejected")
+	// Dangling $ref inside JSON schema object rejected.
+	var dBadRef = OpenApiDoc.New("BadJsonRef", "1.0.0")
+	ExpectOk(t, dBadRef.AddSchema("Wrapper", SchemaRef("Ghost")), "add wrapper with ghost ref")
+	ExpectErrKind(t, dBadRef.Validate(), "invalid spec", "dangling JSON $ref rejected")
+	// Both schema and schemaRef rejected.
+	var dBoth = OpenApiDoc.New("BothSchema", "1.0.0")
+	ExpectOk(t, dBoth.AddSchema("Item", MakeStringSchema("")), "add Item")
+	let bothRes: Map[String, Response] = [:]
+	let bothContent: Map[String, MediaType] = [:]
+	bothContent.Set("application/json", MediaType{ schema: .Some(MakeStringSchema("")); schemaRef: "Item" })
+	bothRes.Set("200", Response{ description: "bad"; content: bothContent })
+	ExpectOk(t, dBoth.AddOperation("GET", "/both", Operation{ responses: bothRes }), "add both op")
+	ExpectErrKind(t, dBoth.Validate(), "invalid spec", "schema + schemaRef rejected")
+}

@@ -1,0 +1,182 @@
+//! XSS-safe Swagger UI HTML renderer and URL/escaping utilities.
+
+/// Escapes HTML text and quoted attribute special characters (`&`, `<`, `>`, `"`, `'`).
+pub fun EscapeHtml(s: String) -> String {
+	let n = s.Len()
+	var i: I64 = 0
+	var needsEscape = false
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'' {
+			needsEscape = true
+			break
+		}
+		i += 1
+	}
+	if !needsEscape { return s }
+	let sb = StringBuilder.WithCapacity(n + 16)
+	i = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'&' {
+			sb.Append("&amp;")
+		} else if b == b'<' {
+			sb.Append("&lt;")
+		} else if b == b'>' {
+			sb.Append("&gt;")
+		} else if b == b'"' {
+			sb.Append("&quot;")
+		} else if b == b'\'' {
+			sb.Append("&#39;")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Escapes a string for safe embedding inside a double-quoted JavaScript string literal
+/// inside an inline `<script>` tag (neutralizing quotes, backslashes, control bytes,
+/// `<`, `>`, `/`, and U+2028/U+2029).
+pub fun EscapeJsString(s: String) -> String {
+	let n = s.Len()
+	let hex = "0123456789abcdef"
+	let sb = StringBuilder.WithCapacity(n + 16)
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'\\' {
+			sb.Append("\\\\")
+		} else if b == b'"' {
+			sb.Append("\\\"")
+		} else if b == b'\'' {
+			sb.Append("\\u0027")
+		} else if b == b'<' {
+			sb.Append("\\u003c")
+		} else if b == b'>' {
+			sb.Append("\\u003e")
+		} else if b == b'/' {
+			sb.Append("\\/")
+		} else if b == b'&' {
+			sb.Append("\\u0026")
+		} else if b == b'\n' {
+			sb.Append("\\n")
+		} else if b == b'\r' {
+			sb.Append("\\r")
+		} else if b == b'\t' {
+			sb.Append("\\t")
+		} else if b < 0x20u8 || b == 0x7Fu8 {
+			let hi = b as I64 >> 4 & 15
+			let lo = b as I64 & 15
+			sb.Append("\\u00")
+			sb.AppendByte(hex.ByteAt(hi))
+			sb.AppendByte(hex.ByteAt(lo))
+		} else if b == 0xE2u8 && i + 2 < n && s.ByteAt(i + 1) == 0x80u8 && s.ByteAt(i + 2) == 0xA8u8 {
+			sb.Append("\\u2028")
+			i += 2
+		} else if b == 0xE2u8 && i + 2 < n && s.ByteAt(i + 1) == 0x80u8 && s.ByteAt(i + 2) == 0xA9u8 {
+			sb.Append("\\u2029")
+			i += 2
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun ValidateDomId(domId: String) -> Unit ! OpenApiError {
+	if domId.Len() == 0 || domId.Len() > 64 {
+		return .Err(OpenApiError.New(.InvalidSpec, "Swagger DOM id must be 1..64 bytes"))
+	}
+	var i: I64 = 0
+	for i < domId.Len() {
+		let b = domId.ByteAt(i)
+		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'_'
+		if !ok {
+			return .Err(OpenApiError.New(.InvalidSpec, "Swagger DOM id contains invalid character"))
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+/// Inline Lin Cyan Editorial CSS overrides for Swagger UI (no external logos or URLs).
+const SWAGGER_LIN_THEME_CSS: String = ":root {\n  --lin-accent: #0EA5E9;\n  --lin-accent-2: #06B6D4;\n  --lin-bg: #F8FAFC;\n  --lin-surface: #FFFFFF;\n  --lin-border: #E2E8F0;\n  --lin-text: #0F172A;\n  --lin-muted: #64748B;\n  --lin-header: #F1F5F9;\n  --lin-radius-card: 10px;\n  --lin-radius-btn: 6px;\n}\nhtml, body {\n  margin: 0;\n  padding: 0;\n  background: var(--lin-bg);\n  color: var(--lin-text);\n  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif;\n  line-height: 1.45;\n}\n.swagger-ui .topbar { display: none; }\n.swagger-ui .wrapper {\n  max-width: 1200px;\n  margin: 0 auto;\n  padding: 24px 32px;\n}\n.swagger-ui .info { margin: 16px 0 32px; }\n.swagger-ui .info .title {\n  color: var(--lin-text);\n  letter-spacing: -0.02em;\n}\n.swagger-ui .info p, .swagger-ui .info li { color: var(--lin-muted); }\n.swagger-ui .scheme-container {\n  background: var(--lin-surface);\n  border: 1px solid var(--lin-border);\n  border-radius: var(--lin-radius-card);\n  box-shadow: none;\n  padding: 16px 24px;\n  margin: 0 0 24px;\n}\n.swagger-ui .opblock-tag {\n  border-bottom: 1px solid var(--lin-border);\n  color: var(--lin-text);\n  padding: 12px 0;\n  margin: 24px 0 12px;\n}\n.swagger-ui .opblock {\n  background: var(--lin-surface);\n  border: 1px solid var(--lin-border);\n  border-radius: var(--lin-radius-card);\n  box-shadow: none;\n  margin: 0 0 12px;\n  overflow: hidden;\n}\n.swagger-ui .opblock .opblock-summary {\n  padding: 10px 16px;\n  border-bottom-color: var(--lin-border);\n}\n.swagger-ui .opblock .opblock-summary-path {\n  color: var(--lin-text);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n.swagger-ui .opblock .opblock-summary-description { color: var(--lin-muted); }\n.swagger-ui .opblock .opblock-summary-method {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 12px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n  min-width: 72px;\n  padding: 6px 10px;\n  border-radius: var(--lin-radius-btn);\n  box-shadow: none;\n  text-shadow: none;\n  color: #FFFFFF;\n}\n.swagger-ui .opblock.opblock-get { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-get .opblock-summary-method { background: linear-gradient(135deg, #0EA5E9, #06B6D4); }\n.swagger-ui .opblock.opblock-post { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-post .opblock-summary-method { background: #10B981; }\n.swagger-ui .opblock.opblock-put { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-put .opblock-summary-method { background: #F59E0B; }\n.swagger-ui .opblock.opblock-delete { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-delete .opblock-summary-method { background: #F43F5E; }\n.swagger-ui .opblock.opblock-patch { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-patch .opblock-summary-method { background: #06B6D4; }\n.swagger-ui .btn,\n.swagger-ui input[type=\"text\"],\n.swagger-ui select,\n.swagger-ui textarea {\n  border-radius: var(--lin-radius-btn);\n  border-color: var(--lin-border);\n}\n.swagger-ui .btn.execute {\n  background: linear-gradient(135deg, #0EA5E9, #06B6D4);\n  border-color: #0EA5E9;\n  color: #FFFFFF;\n}\n.swagger-ui .btn.authorize {\n  border-color: #0EA5E9;\n  color: #0EA5E9;\n}\n.swagger-ui .models {\n  background: var(--lin-surface);\n  border: 1px solid var(--lin-border);\n  border-radius: var(--lin-radius-card);\n  margin: 24px 0;\n}\n.swagger-ui table thead tr th {\n  background: var(--lin-header);\n  color: var(--lin-text);\n  border-bottom: 1px solid var(--lin-border);\n}\n.swagger-ui table tbody tr td {\n  border-bottom: 1px solid var(--lin-border);\n  color: var(--lin-text);\n}\n"
+
+/// Validates and renders a Swagger UI HTML page loading `specUrl` via `scriptUrl`
+/// with inline Lin cyan editorial styling overrides and zero external brand logos.
+/// Rejects dangerous schemes (`javascript:`, `data:`, `vbscript:`, `file:`), control characters,
+/// and oversized URLs or titles. Escapes `title` for both HTML and JS string contexts.
+pub fun RenderSwaggerHtml(specUrl: String, title: String, scriptUrl: String) -> String ! OpenApiError {
+	RenderSwaggerHtmlWith(SwaggerHtmlOptions{ specUrl: specUrl; title: title; scriptUrl: scriptUrl })
+}
+
+/// Renders a Swagger UI HTML page using explicit `SwaggerHtmlOptions`.
+pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError {
+	try ValidateSafeUrl(opts.specUrl, true, opts.limits.maxUrlLen, "specUrl")
+	try ValidateSafeUrl(opts.scriptUrl, true, opts.limits.maxUrlLen, "scriptUrl")
+	if opts.cssUrl.Len() > 0 {
+		try ValidateSafeUrl(opts.cssUrl, true, opts.limits.maxUrlLen, "cssUrl")
+	}
+	if opts.title.Len() == 0 {
+		return .Err(OpenApiError.New(.InvalidSpec, "Swagger page title must not be empty"))
+	}
+	if opts.title.Len() > opts.limits.maxTitleLen {
+		return .Err(OpenApiError.New(.LimitExceeded, "Swagger page title exceeds maxTitleLen"))
+	}
+	if HasControlByte(opts.title) {
+		return .Err(OpenApiError.New(.InvalidSpec, "Swagger page title must not contain control characters"))
+	}
+	try ValidateDomId(opts.domId)
+
+	let safeTitleHtml = EscapeHtml(opts.title)
+	let safeTitleJs = EscapeJsString(safeTitleHtml)
+	let safeSpecJs = EscapeJsString(opts.specUrl)
+	let safeScriptAttr = EscapeHtml(opts.scriptUrl)
+	let safeDomId = opts.domId
+
+	let sb = StringBuilder.WithCapacity(768 + SWAGGER_LIN_THEME_CSS.Len() + opts.specUrl.Len() + opts.scriptUrl.Len() + opts.title.Len())
+	sb.Append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n")
+	sb.Append("  <meta charset=\"utf-8\">\n")
+	sb.Append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+	sb.Append("  <title>")
+	sb.Append(safeTitleHtml)
+	sb.Append("</title>\n")
+	if opts.cssUrl.Len() > 0 {
+		sb.Append("  <link rel=\"stylesheet\" href=\"")
+		sb.Append(EscapeHtml(opts.cssUrl))
+		sb.Append("\">\n")
+	}
+	sb.Append("  <style>\n")
+	sb.Append(SWAGGER_LIN_THEME_CSS)
+	sb.Append("  </style>\n")
+	sb.Append("</head>\n<body>\n")
+	sb.Append("  <div id=\"")
+	sb.Append(safeDomId)
+	sb.Append("\" data-title=\"")
+	sb.Append(safeTitleHtml)
+	sb.Append("\"></div>\n")
+	sb.Append("  <script src=\"")
+	sb.Append(safeScriptAttr)
+	sb.Append("\"></script>\n")
+	sb.Append("  <script>\n")
+	sb.Append("    window.addEventListener(\"load\", function () {\n")
+	sb.Append("      var uiTitle = \"")
+	sb.Append(safeTitleJs)
+	sb.Append("\";\n")
+	sb.Append("      if (document.title !== uiTitle) { document.title = uiTitle; }\n")
+	sb.Append("      window.ui = SwaggerUIBundle({\n")
+	sb.Append("        url: \"")
+	sb.Append(safeSpecJs)
+	sb.Append("\",\n")
+	sb.Append("        dom_id: \"#")
+	sb.Append(safeDomId)
+	sb.Append("\"\n")
+	sb.Append("      });\n")
+	sb.Append("    });\n")
+	sb.Append("  </script>\n")
+	sb.Append("</body>\n</html>\n")
+	.Ok(sb.Build())
+}

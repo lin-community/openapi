@@ -1,0 +1,124 @@
+# openapi
+
+纯 Lin 零依赖 OpenAPI 3.1.0 文档构建器：支持类型安全建模、严格校验、确定性 JSON 序列化与防 XSS Swagger UI 页面渲染。
+
+要求 **Lin `>= 0.20.2`**（`github.com/linlang-dev/lin`）。
+
+## 特性
+
+- **类型安全 OpenAPI 3.1.0 模型**：`Info`、`Contact`、`License`、`Server`、`Tag`、`PathItem`、`Operation`、`Parameter`、`MediaType`、`RequestBody`、`Response`、`SecurityScheme`、`SecurityRequirement`、`Components` 与 `SchemaRef`。
+- **预分配与校验硬预算（`OpenApiLimits`）**：限制 `maxPaths`、`maxSchemas`、`maxOperationsPerPath`、`maxParamsPerOperation`、`maxJsonDepth`、`maxUrlLen`、`maxTitleLen`、`maxTagCount`、`maxServerCount`、`maxSecuritySchemes`。
+- **严格校验（`Validate`）**：
+  - HTTP 方法规范化（`get`、`put`、`post`、`delete`、`options`、`head`、`patch`、`trace`）。
+  - 路径模板语法校验，并检查每个 `{param}` 均声明了 `required = true` 的 `path` 参数。
+  - 拒绝重复 `(method, path)` 与重复 `operationId`（`DuplicateOperation`）。
+  - 校验组件名称（`^[a-zA-Z0-9._-]+$`）、悬空 `#/components/schemas/<name>` `$ref` 与未知安全方案引用。
+  - 拒绝非有限浮点数（`NaN`/`Inf`）并精确夹逼 JSON 嵌套深度（`maxJsonDepth`）。
+- **确定性 JSON 输出（`ToJson` / `ToJsonPretty`）**：校验后经 `std.json.TryStringifyWith` 按键字典序输出，与插入顺序无关。
+- **防 XSS Swagger UI HTML（`RenderSwaggerHtml` / `RenderSwaggerHtmlWith`）**：
+  - 强拒 `javascript:`、`data:`、`vbscript:`、`file:` 等危险协议、协议相对 URL（`//...`）、反斜杠及控制字节（`\0`、`\r`、`\n`）。
+  - 支持离线内网自托管 `scriptUrl` 与可选 `cssUrl`。
+  - 内置 Lin 蓝青极简 `<style>` 覆盖（`#0EA5E9` → `#06B6D4` 主色、`#F8FAFC`/`#FFFFFF` 表面色、`#E2E8F0` 边框、`#0F172A`/`#64748B` 文本色、`10px`/`6px` 圆角、隐藏默认土绿顶栏、清晰等宽 HTTP 方法徽章，且不含任何外部品牌 Logo）。
+  - 对 `title` 与 URL 执行 HTML 转义与 JS 字符串转义（转义 `<`、`>`、`/`、`&`、引号、控制字符与 U+2028/U+2029）。
+- **统一结构化错误（`OpenApiError`）**：`InvalidSpec`、`DuplicateOperation`、`InvalidUrl`、`LimitExceeded`。
+
+## 快速上手
+
+```lin
+import openapi
+import std.json
+
+fun BuildSpec() -> String ! openapi.OpenApiError {
+	var doc = openapi.OpenApiDoc.New("Orders API", "1.0.0")
+	try doc.AddServer("https://api.example.com/v1", "Production")
+	try doc.AddTag("orders", "订单管理")
+	try doc.AddBearerAuth("bearerAuth")
+
+	let orderProps: Map[String, json.JsonValue] = [:]
+	let idSchema: Map[String, json.JsonValue] = [:]
+	idSchema.Set("type", json.JsonValue.Str("integer"))
+	orderProps.Set("id", json.JsonValue.Obj(idSchema))
+
+	let orderSchema: Map[String, json.JsonValue] = [:]
+	orderSchema.Set("type", json.JsonValue.Str("object"))
+	orderSchema.Set("properties", json.JsonValue.Obj(orderProps))
+	try doc.AddSchema("Order", json.JsonValue.Obj(orderSchema))
+
+	let responses: Map[String, openapi.Response] = [:]
+	responses.Set("200", openapi.Response.JsonRef("Order found", "Order"))
+
+	let op = openapi.Operation{
+		operationId: "getOrder"
+		summary: "按 ID 查询订单"
+		tags: ["orders"]
+		parameters: [openapi.Parameter.PathParam("id", "订单 ID", json.JsonValue.Obj(idSchema))]
+		responses: responses
+		security: [openapi.SecurityRequirement{ name: "bearerAuth" }]
+	}
+	try doc.AddOperation("GET", "/orders/{id}", op)
+	doc.ToJson()
+}
+
+fun BuildDocsPage() -> String ! openapi.OpenApiError {
+	openapi.RenderSwaggerHtml("/openapi.json", "Orders API Docs", "/assets/swagger-ui-bundle.js")
+}
+```
+
+## 公开 API 概览
+
+- `OpenApiDoc.New(title, version)` / `OpenApiDoc.NewWithLimits(title, version, limits)`
+- `AddServer(url, description) ! OpenApiError`
+- `AddTag(name, description) ! OpenApiError`
+- `AddBearerAuth(name) ! OpenApiError`
+- `AddApiKeyAuth(name, headerName) ! OpenApiError`
+- `AddSecurityScheme(scheme) ! OpenApiError`
+- `AddSchema(name, jsonSchema) ! OpenApiError`
+- `AddOperation(method, path, op) ! OpenApiError`
+- `Validate() ! OpenApiError`
+- `ToJsonValue() -> json.JsonValue ! OpenApiError`
+- `ToJson() -> String ! OpenApiError`
+- `ToJsonPretty(indent) -> String ! OpenApiError`
+- `RenderSwaggerHtml(specUrl, title, scriptUrl) -> String ! OpenApiError`
+- `RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError`
+- `EscapeHtml(s)` / `EscapeJsString(s)` / `SchemaRef(name)`
+
+## 安全说明
+
+- `specUrl`、`scriptUrl`、`cssUrl` 及服务器 URL 拒绝非 `http`/`https` 协议（含 `javascript:`、`data:`、`vbscript:`、`file:`）、协议相对 URL（`//...`）、反斜杠以及 ASCII 控制字节（含 `\r`、`\n`、`\0`）。
+- `RenderSwaggerHtml` 在 HTML 与 JS 字符串双上下文中转义 `title`，确保 `</script><script>alert(1)</script>` 等载荷无法跳出 `<title>` 或 `<script>` 标签。
+- `domId` 限定为 `[a-zA-Z0-9_-]{1,64}`。
+- `OpenApiLimits` 对路径数、Schema 数、单路径操作数、单操作参数数、JSON 嵌套深度、URL 长度与标题长度执行硬上限保护。
+
+## 性能基准（Performance Baselines）
+
+在 **Lin `0.20.2`**（`aarch64-macos`）下执行 `lin bench . --samples 5 --time 300ms` 实测结果：
+
+| 基准项 | Median | +/- | Mean | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `BenchBuild100Paths` | 4.3 ms | 59.0% | 5.2 ms | 398.8 KB | 2874 |
+| `BenchSerializeJson`（50 路径，含完整校验与排序输出） | 7.0 ms | 10.2% | 7.1 ms | 548.6 KB | 3796 |
+| `BenchRenderHtml` | 18.9 us | 51.8% | 23.8 us | 1.1 KB | 8 |
+| `BenchValidateDoc`（100 路径） | 3.0 ms | 27.4% | 3.0 ms | 98.0 KB | 1016 |
+
+## 已知限制（Known Limitations）
+
+- 需显式注册路由与元信息（不支持运行时反射扫描路由）。
+- 不包含客户端/服务端代码生成器。
+- `RenderSwaggerHtml` 仅生成引用调用方 `scriptUrl`（内网自托管或 HTTPS CDN）的最小 HTML 页面，不内置 Swagger UI 前端资源文件。
+- 为严格防御脚本跳出，`RenderSwaggerHtml` 对 `title` 执行 HTML + JS 双重转义；请勿传入已 HTML 转义的标题。
+- 若直接修改 `OpenApiDoc` 公开字段，需在调用 `Validate()` 或 `ToJson()` 时统一触发完整校验。
+- `components.schemas` 仅做结构深度、有限数值及本地 `#/components/schemas/` `$ref` 存在性校验；完整的 JSON Schema 实例校验请配合 `json-schema` 包使用。
+
+## 开发与自检
+
+```bash
+lin fmt --check .
+lin check --deny-warnings .
+lin test --no-cache -v .
+lin test --no-cache --race -v .
+lin bench . --samples 5 --time 300ms
+```
+
+## 许可证
+
+Apache-2.0 — 详见 [LICENSE](LICENSE)。

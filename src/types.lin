@@ -1,0 +1,322 @@
+//! OpenAPI 3.1.0 document model types, limits, and ergonomic constructors.
+
+import std.json
+
+/// Pre-allocation and validation resource limits for `OpenApiDoc` and HTML rendering.
+pub struct OpenApiLimits {
+	pub maxPaths: I64 = 1024
+	pub maxSchemas: I64 = 512
+	pub maxOperationsPerPath: I64 = 16
+	pub maxParamsPerOperation: I64 = 64
+	pub maxJsonDepth: I64 = 128
+	pub maxUrlLen: I64 = 2048
+	pub maxTitleLen: I64 = 256
+	pub maxTagCount: I64 = 256
+	pub maxServerCount: I64 = 64
+	pub maxSecuritySchemes: I64 = 64
+}
+
+def OpenApiLimits {
+	/// Returns the default `OpenApiLimits`.
+	pub fun Default() -> OpenApiLimits {
+		OpenApiLimits{}
+	}
+}
+
+/// Contact information for the exposed API.
+pub struct Contact {
+	pub name: String = ""
+	pub url: String = ""
+	pub email: String = ""
+}
+
+/// License information for the exposed API.
+pub struct License {
+	pub name: String = ""
+	pub identifier: String = ""
+	pub url: String = ""
+}
+
+/// OpenAPI 3.1.0 `Info` object.
+pub struct Info {
+	pub title: String
+	pub version: String
+	pub summary: String = ""
+	pub description: String = ""
+	pub termsOfService: String = ""
+	pub contact: ?Contact = .None
+	pub license: ?License = .None
+}
+
+/// OpenAPI 3.1.0 `Server` object.
+pub struct Server {
+	pub url: String
+	pub description: String = ""
+}
+
+/// OpenAPI 3.1.0 `Tag` metadata object.
+pub struct Tag {
+	pub name: String
+	pub description: String = ""
+}
+
+/// Location of an OpenAPI operation parameter.
+pub enum ParamIn {
+	Query
+	Header
+	Path
+	Cookie
+}
+
+def ParamIn {
+	/// Returns the OpenAPI wire string (`"query"`, `"header"`, `"path"`, or `"cookie"`).
+	pub fun AsWire(self) -> String {
+		match self {
+			.Query => "query"
+			.Header => "header"
+			.Path => "path"
+			.Cookie => "cookie"
+		}
+	}
+}
+
+def ParamIn: ToString {
+	pub fun ToString(self) -> String {
+		self.AsWire()
+	}
+}
+
+/// OpenAPI 3.1.0 `Parameter` object.
+pub struct Parameter {
+	pub name: String
+	pub location: ParamIn = .Query
+	pub description: String = ""
+	pub required: Bool = false
+	pub deprecated: Bool = false
+	pub schema: ?json.JsonValue = .None
+	pub schemaRef: String = ""
+	pub example: ?json.JsonValue = .None
+}
+
+def Parameter {
+	/// Creates a required path parameter with an inline JSON schema.
+	pub fun PathParam(name: String, description: String, schema: json.JsonValue) -> Parameter {
+		Parameter{
+			name: name
+			location: .Path
+			description: description
+			required: true
+			schema: .Some(schema)
+		}
+	}
+
+	/// Creates a query parameter with an inline JSON schema.
+	pub fun QueryParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter {
+		Parameter{
+			name: name
+			location: .Query
+			description: description
+			required: required
+			schema: .Some(schema)
+		}
+	}
+
+	/// Creates a header parameter with an inline JSON schema.
+	pub fun HeaderParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter {
+		Parameter{
+			name: name
+			location: .Header
+			description: description
+			required: required
+			schema: .Some(schema)
+		}
+	}
+
+	/// Creates a cookie parameter with an inline JSON schema.
+	pub fun CookieParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter {
+		Parameter{
+			name: name
+			location: .Cookie
+			description: description
+			required: required
+			schema: .Some(schema)
+		}
+	}
+}
+
+/// OpenAPI 3.1.0 `MediaType` object.
+pub struct MediaType {
+	pub schema: ?json.JsonValue = .None
+	pub schemaRef: String = ""
+	pub example: ?json.JsonValue = .None
+}
+
+def MediaType {
+	/// Creates a media type with an inline JSON schema.
+	pub fun Json(schema: json.JsonValue) -> MediaType {
+		MediaType{ schema: .Some(schema) }
+	}
+
+	/// Creates a media type referencing `#/components/schemas/<name>`.
+	pub fun Ref(name: String) -> MediaType {
+		MediaType{ schemaRef: name }
+	}
+}
+
+/// OpenAPI 3.1.0 `RequestBody` object.
+pub struct RequestBody {
+	pub description: String = ""
+	pub required: Bool = false
+	pub content: Map[String, MediaType] = [:]
+}
+
+def RequestBody {
+	/// Creates a JSON request body with an inline schema.
+	pub fun Json(description: String, required: Bool, schema: json.JsonValue) -> RequestBody {
+		let content: Map[String, MediaType] = [:]
+		content.Set("application/json", MediaType.Json(schema))
+		RequestBody{ description: description; required: required; content: content }
+	}
+
+	/// Creates a JSON request body referencing `#/components/schemas/<schemaName>`.
+	pub fun JsonRef(description: String, required: Bool, schemaName: String) -> RequestBody {
+		let content: Map[String, MediaType] = [:]
+		content.Set("application/json", MediaType.Ref(schemaName))
+		RequestBody{ description: description; required: required; content: content }
+	}
+}
+
+/// OpenAPI 3.1.0 `Response` object.
+pub struct Response {
+	pub description: String
+	pub content: Map[String, MediaType] = [:]
+	pub headers: Map[String, Parameter] = [:]
+}
+
+def Response {
+	/// Creates a response with only a description (e.g., `204 No Content`).
+	pub fun Ok(description: String) -> Response {
+		Response{ description: description }
+	}
+
+	/// Creates a JSON response with an inline schema.
+	pub fun Json(description: String, schema: json.JsonValue) -> Response {
+		let content: Map[String, MediaType] = [:]
+		content.Set("application/json", MediaType.Json(schema))
+		Response{ description: description; content: content }
+	}
+
+	/// Creates a JSON response referencing `#/components/schemas/<schemaName>`.
+	pub fun JsonRef(description: String, schemaName: String) -> Response {
+		let content: Map[String, MediaType] = [:]
+		content.Set("application/json", MediaType.Ref(schemaName))
+		Response{ description: description; content: content }
+	}
+}
+
+/// OpenAPI 3.1.0 `SecurityRequirement` entry.
+pub struct SecurityRequirement {
+	pub name: String
+	pub scopes: List[String] = []
+}
+
+/// Supported OpenAPI security scheme kinds.
+pub enum SecuritySchemeKind {
+	Bearer
+	ApiKey
+	HttpBasic
+	OAuth2
+	OpenIdConnect
+}
+
+/// Location of an API key security scheme credential.
+pub enum ApiKeyIn {
+	Header
+	Query
+	Cookie
+}
+
+def ApiKeyIn {
+	/// Returns the OpenAPI wire string (`"header"`, `"query"`, or `"cookie"`).
+	pub fun AsWire(self) -> String {
+		match self {
+			.Header => "header"
+			.Query => "query"
+			.Cookie => "cookie"
+		}
+	}
+}
+
+/// OpenAPI 3.1.0 `SecurityScheme` object.
+pub struct SecurityScheme {
+	pub name: String
+	pub kind: SecuritySchemeKind
+	pub description: String = ""
+	pub bearerFormat: String = "JWT"
+	pub apiKeyName: String = ""
+	pub apiKeyIn: ApiKeyIn = .Header
+	pub openIdConnectUrl: String = ""
+}
+
+/// OpenAPI 3.1.0 `Operation` object.
+pub struct Operation {
+	pub operationId: String = ""
+	pub summary: String = ""
+	pub description: String = ""
+	pub tags: List[String] = []
+	pub parameters: List[Parameter] = []
+	pub requestBody: ?RequestBody = .None
+	pub responses: Map[String, Response] = [:]
+	pub security: List[SecurityRequirement] = []
+	pub deprecated: Bool = false
+}
+
+def Operation {
+	/// Creates an operation with a summary line.
+	pub fun New(summary: String) -> Operation {
+		Operation{ summary: summary }
+	}
+}
+
+/// OpenAPI 3.1.0 `PathItem` object keyed by lowercased HTTP method.
+pub struct PathItem {
+	pub summary: String = ""
+	pub description: String = ""
+	pub operations: Map[String, Operation] = [:]
+}
+
+/// OpenAPI 3.1.0 `Components` object.
+pub struct Components {
+	pub schemas: Map[String, json.JsonValue] = [:]
+	pub securitySchemes: Map[String, SecurityScheme] = [:]
+}
+
+/// Root OpenAPI 3.1.0 document builder.
+pub struct OpenApiDoc {
+	pub openapi: String = "3.1.0"
+	pub info: Info
+	pub servers: List[Server] = []
+	pub tags: List[Tag] = []
+	pub paths: Map[String, PathItem] = [:]
+	pub components: Components = Components{}
+	pub security: List[SecurityRequirement] = []
+	pub limits: OpenApiLimits = OpenApiLimits.Default()
+	opIds: Map[String, Bool] = [:]
+}
+
+/// Options for rendering a self-contained Swagger UI HTML page.
+pub struct SwaggerHtmlOptions {
+	pub specUrl: String
+	pub title: String
+	pub scriptUrl: String
+	pub cssUrl: String = ""
+	pub domId: String = "swagger-ui"
+	pub limits: OpenApiLimits = OpenApiLimits.Default()
+}
+
+/// Builds a JSON Schema `$ref` object pointing to `#/components/schemas/<name>`.
+pub fun SchemaRef(name: String) -> json.JsonValue {
+	let obj: Map[String, json.JsonValue] = [:]
+	obj.Set("$ref", json.JsonValue.Str("#/components/schemas/" + name))
+	json.JsonValue.Obj(obj)
+}

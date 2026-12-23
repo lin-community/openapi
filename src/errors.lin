@@ -1,0 +1,47 @@
+//! Structured errors for the `openapi` package.
+
+/// Error category returned by fallible `openapi` APIs.
+pub enum OpenApiErrorKind {
+	InvalidSpec
+	DuplicateOperation
+	InvalidUrl
+	LimitExceeded
+}
+
+def OpenApiErrorKind: ToString {
+	/// Returns the canonical lowercase name of this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidSpec => "invalid spec"
+			.DuplicateOperation => "duplicate operation"
+			.InvalidUrl => "invalid url"
+			.LimitExceeded => "limit exceeded"
+		}
+	}
+}
+
+/// Structured error returned by fallible `openapi` operations.
+pub struct OpenApiError {
+	pub kind: OpenApiErrorKind
+	pub message: String
+}
+
+def OpenApiError {
+	/// Creates an error with an explicit kind and diagnostic message.
+	pub fun New(kind: OpenApiErrorKind, message: String) -> OpenApiError {
+		OpenApiError{ kind: kind; message: message }
+	}
+
+	/// Returns the structured error kind.
+	pub fun Kind(self) -> OpenApiErrorKind {
+		self.kind
+	}
+}
+
+def OpenApiError: ToString {
+	/// Returns a single-line diagnostic prefixed with `"openapi: "`.
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return "openapi: " + self.kind.ToString() }
+		"openapi: " + self.kind.ToString() + ": " + self.message
+	}
+}

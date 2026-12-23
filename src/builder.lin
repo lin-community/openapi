@@ -1,0 +1,568 @@
+//! OpenAPI 3.1.0 builder and strict validator.
+
+import core.math
+import std.json
+
+fun HasControlByte(s: String) -> Bool {
+	let n = s.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b < 0x20u8 || b == 0x7Fu8 { return true }
+		i += 1
+	}
+	false
+}
+
+fun AsciiLower(s: String) -> String {
+	let n = s.Len()
+	var needsLower = false
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b >= b'A' && b <= b'Z' {
+			needsLower = true
+			break
+		}
+		i += 1
+	}
+	if !needsLower { return s }
+	let sb = StringBuilder.WithCapacity(n)
+	i = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b >= b'A' && b <= b'Z' {
+			sb.AppendByte(b + 32u8)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun IsValidComponentKey(name: String) -> Bool {
+	let n = name.Len()
+	if n == 0 || n > 128 { return false }
+	var i: I64 = 0
+	for i < n {
+		let b = name.ByteAt(i)
+		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'.' || b == b'-' || b == b'_'
+		if !ok { return false }
+		i += 1
+	}
+	true
+}
+
+fun TrimAsciiSpace(s: String) -> String {
+	var lo: I64 = 0
+	var hi: I64 = s.Len()
+	for lo < hi {
+		let b = s.ByteAt(lo)
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+			lo += 1
+		} else {
+			break
+		}
+	}
+	for hi > lo {
+		let b = s.ByteAt(hi - 1)
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+			hi -= 1
+		} else {
+			break
+		}
+	}
+	if lo == 0 && hi == s.Len() { return s }
+	s.Slice(lo, hi)
+}
+
+fun ValidateSafeUrl(url: String, allowRelative: Bool, maxLen: I64, label: String) -> Unit ! OpenApiError {
+	if url.Len() == 0 {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must not be empty"))
+	}
+	if url.Len() > maxLen {
+		return .Err(OpenApiError.New(.LimitExceeded, label + " exceeds maxUrlLen"))
+	}
+	if HasControlByte(url) {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must not contain control characters or CRLF"))
+	}
+	let trimmed = TrimAsciiSpace(url)
+	if trimmed.Len() == 0 {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must not be whitespace"))
+	}
+	if trimmed.StartsWith("//") {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must not use protocol-relative URL"))
+	}
+	var i: I64 = 0
+	for i < trimmed.Len() {
+		if trimmed.ByteAt(i) == b'\\' {
+			return .Err(OpenApiError.New(.InvalidUrl, label + " must not contain backslashes"))
+		}
+		i += 1
+	}
+	var colonIdx: I64 = -1
+	i = 0
+	for i < trimmed.Len() {
+		let b = trimmed.ByteAt(i)
+		if b == b':' {
+			colonIdx = i
+			break
+		}
+		if b == b'/' || b == b'?' || b == b'#' { break }
+		i += 1
+	}
+	if colonIdx >= 0 {
+		let scheme = AsciiLower(trimmed.Slice(0, colonIdx))
+		if scheme != "http" && scheme != "https" {
+			return .Err(OpenApiError.New(.InvalidUrl, label + " uses disallowed URL scheme: " + scheme))
+		}
+		if colonIdx + 3 > trimmed.Len() || trimmed.Slice(colonIdx, colonIdx + 3) != "://" {
+			return .Err(OpenApiError.New(.InvalidUrl, label + " must use http:// or https:// authority syntax"))
+		}
+		return .Ok(.())
+	}
+	if !allowRelative {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must use http:// or https://"))
+	}
+	if !trimmed.StartsWith("/") && !trimmed.StartsWith("./") && !trimmed.StartsWith("../") {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " relative URL must start with '/', './', or '../'"))
+	}
+	.Ok(.())
+}
+
+fun NormalizeHttpMethod(method: String) -> String ! OpenApiError {
+	let m = AsciiLower(TrimAsciiSpace(method))
+	if m == "get" || m == "put" || m == "post" || m == "delete" || m == "options" || m == "head" || m == "patch" || m == "trace" {
+		return .Ok(m)
+	}
+	.Err(OpenApiError.New(.InvalidSpec, "unsupported HTTP method: " + method))
+}
+
+fun ExtractPathParams(path: String) -> List[String] ! OpenApiError {
+	let out: List[String] = []
+	let seen: Map[String, Bool] = [:]
+	if path.Len() == 0 || path.ByteAt(0) != b'/' {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must start with '/': " + path))
+	}
+	if HasControlByte(path) {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+	}
+	let n = path.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = path.ByteAt(i)
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(OpenApiError.New(.InvalidSpec, "path contains invalid character: " + path))
+		}
+		if b == b'}' {
+			return .Err(OpenApiError.New(.InvalidSpec, "unmatched '}' in path template: " + path))
+		}
+		if b == b'{' {
+			let start = i + 1
+			var j = start
+			for j < n && path.ByteAt(j) != b'}' {
+				let pb = path.ByteAt(j)
+				if pb == b'{' || pb == b'/' || pb == b' ' || pb == b'\t' || pb == b'?' || pb == b'#' {
+					return .Err(OpenApiError.New(.InvalidSpec, "malformed path parameter in template: " + path))
+				}
+				j += 1
+			}
+			if j >= n {
+				return .Err(OpenApiError.New(.InvalidSpec, "unclosed '{' in path template: " + path))
+			}
+			if j == start {
+				return .Err(OpenApiError.New(.InvalidSpec, "empty path parameter '{}' in template: " + path))
+			}
+			let paramName = path.Slice(start, j)
+			if seen.Has(paramName) {
+				return .Err(OpenApiError.New(.InvalidSpec, "duplicate path parameter '{" + paramName + "}' in template: " + path))
+			}
+			seen.Set(paramName, true)
+			out.Push(paramName)
+			i = j + 1
+		} else {
+			i += 1
+		}
+	}
+	.Ok(out)
+}
+
+fun ValidateJsonValue(v: json.JsonValue, depth: I64, maxDepth: I64, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+	match v {
+		.Null => .Ok(.())
+		.Bool(_) => .Ok(.())
+		.Int(_) => .Ok(.())
+		.Float(f) => {
+			if !math.IsFinite(f) {
+				return .Err(OpenApiError.New(.InvalidSpec, "non-finite float in JSON value"))
+			}
+			.Ok(.())
+		}
+		.Str(_) => .Ok(.())
+		.Arr(items) => {
+			let nextDepth = depth + 1
+			if nextDepth > maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON nesting depth exceeds maxJsonDepth"))
+			}
+			var i: I64 = 0
+			for i < items.Len() {
+				try ValidateJsonValue(items[i], nextDepth, maxDepth, schemas)
+				i += 1
+			}
+			.Ok(.())
+		}
+		.Obj(entries) => {
+			let nextDepth = depth + 1
+			if nextDepth > maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON nesting depth exceeds maxJsonDepth"))
+			}
+			for k, val in entries {
+				if k == "$ref" {
+					match val {
+						.Str(refStr) => {
+							let prefix = "#/components/schemas/"
+							if refStr.StartsWith(prefix) {
+								let refName = refStr.Slice(prefix.Len(), refStr.Len())
+								if !schemas.Has(refName) {
+									return .Err(OpenApiError.New(.InvalidSpec, "dangling schema $ref: " + refStr))
+								}
+							}
+						}
+						_ => return .Err(OpenApiError.New(.InvalidSpec, "$ref value must be a string"))
+					}
+				}
+				try ValidateJsonValue(val, nextDepth, maxDepth, schemas)
+			}
+			.Ok(.())
+		}
+	}
+}
+
+fun ValidateSchemaRefName(refName: String, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+	if !IsValidComponentKey(refName) {
+		return .Err(OpenApiError.New(.InvalidSpec, "invalid schemaRef name: " + refName))
+	}
+	if !schemas.Has(refName) {
+		return .Err(OpenApiError.New(.InvalidSpec, "dangling schemaRef: #/components/schemas/" + refName))
+	}
+	.Ok(.())
+}
+
+fun ValidateMediaType(mt: MediaType, maxDepth: I64, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+	let hasSchema = match mt.schema {
+		.Some(_) => true
+		.None => false
+	}
+	let hasRef = mt.schemaRef.Len() > 0
+	if hasSchema && hasRef {
+		return .Err(OpenApiError.New(.InvalidSpec, "media type must not set both schema and schemaRef"))
+	}
+	if hasRef {
+		try ValidateSchemaRefName(mt.schemaRef, schemas)
+	}
+	match mt.schema {
+		.Some(s) => try ValidateJsonValue(s, 0, maxDepth, schemas)
+		.None => .()
+	}
+	match mt.example {
+		.Some(ex) => try ValidateJsonValue(ex, 0, maxDepth, schemas)
+		.None => .()
+	}
+	.Ok(.())
+}
+
+fun ValidateParameter(p: Parameter, maxDepth: I64, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+	if p.name.Len() == 0 || HasControlByte(p.name) {
+		return .Err(OpenApiError.New(.InvalidSpec, "parameter name must be non-empty without control characters"))
+	}
+	if p.location == .Path && !p.required {
+		return .Err(OpenApiError.New(.InvalidSpec, "path parameter '" + p.name + "' must have required = true"))
+	}
+	let hasSchema = match p.schema {
+		.Some(_) => true
+		.None => false
+	}
+	let hasRef = p.schemaRef.Len() > 0
+	if hasSchema && hasRef {
+		return .Err(OpenApiError.New(.InvalidSpec, "parameter '" + p.name + "' must not set both schema and schemaRef"))
+	}
+	if hasRef {
+		try ValidateSchemaRefName(p.schemaRef, schemas)
+	}
+	match p.schema {
+		.Some(s) => try ValidateJsonValue(s, 0, maxDepth, schemas)
+		.None => .()
+	}
+	match p.example {
+		.Some(ex) => try ValidateJsonValue(ex, 0, maxDepth, schemas)
+		.None => .()
+	}
+	.Ok(.())
+}
+
+def OpenApiDoc {
+	/// Creates a new OpenAPI 3.1.0 document with default limits.
+	pub fun New(title: String, version: String) -> OpenApiDoc {
+		OpenApiDoc{ info: Info{ title: title; version: version } }
+	}
+
+	/// Creates a new OpenAPI 3.1.0 document with explicit resource limits.
+	pub fun NewWithLimits(title: String, version: String, limits: OpenApiLimits) -> OpenApiDoc {
+		OpenApiDoc{ info: Info{ title: title; version: version }; limits: limits }
+	}
+
+	/// Adds a validated server entry to the document.
+	pub fun AddServer(var self, url: String, description: String) -> Unit ! OpenApiError {
+		if self.servers.Len() >= self.limits.maxServerCount {
+			return .Err(OpenApiError.New(.LimitExceeded, "server count exceeds maxServerCount"))
+		}
+		try ValidateSafeUrl(url, true, self.limits.maxUrlLen, "server url")
+		self.servers.Push(Server{ url: url; description: description })
+		.Ok(.())
+	}
+
+	/// Adds a tag metadata entry to the document.
+	pub fun AddTag(var self, name: String, description: String) -> Unit ! OpenApiError {
+		if self.tags.Len() >= self.limits.maxTagCount {
+			return .Err(OpenApiError.New(.LimitExceeded, "tag count exceeds maxTagCount"))
+		}
+		if name.Len() == 0 || HasControlByte(name) {
+			return .Err(OpenApiError.New(.InvalidSpec, "tag name must be non-empty without control characters"))
+		}
+		self.tags.Push(Tag{ name: name; description: description })
+		.Ok(.())
+	}
+
+	/// Registers an HTTP Bearer JWT security scheme under `components.securitySchemes`.
+	pub fun AddBearerAuth(var self, name: String) -> Unit ! OpenApiError {
+		self.AddSecurityScheme(SecurityScheme{ name: name; kind: .Bearer; bearerFormat: "JWT" })
+	}
+
+	/// Registers an HTTP header API key security scheme under `components.securitySchemes`.
+	pub fun AddApiKeyAuth(var self, name: String, headerName: String) -> Unit ! OpenApiError {
+		self.AddSecurityScheme(SecurityScheme{
+			name: name
+			kind: .ApiKey
+			apiKeyName: headerName
+			apiKeyIn: .Header
+		})
+	}
+
+	/// Registers a custom `SecurityScheme` under `components.securitySchemes`.
+	pub fun AddSecurityScheme(var self, scheme: SecurityScheme) -> Unit ! OpenApiError {
+		if !IsValidComponentKey(scheme.name) {
+			return .Err(OpenApiError.New(.InvalidSpec, "invalid security scheme name: " + scheme.name))
+		}
+		if !self.components.securitySchemes.Has(scheme.name) && self.components.securitySchemes.Len() >= self.limits.maxSecuritySchemes {
+			return .Err(OpenApiError.New(.LimitExceeded, "security scheme count exceeds maxSecuritySchemes"))
+		}
+		if scheme.kind == .ApiKey && (scheme.apiKeyName.Len() == 0 || HasControlByte(scheme.apiKeyName)) {
+			return .Err(OpenApiError.New(.InvalidSpec, "apiKey security scheme requires a valid apiKeyName"))
+		}
+		if scheme.kind == .OpenIdConnect {
+			try ValidateSafeUrl(scheme.openIdConnectUrl, false, self.limits.maxUrlLen, "openIdConnectUrl")
+		}
+		self.components.securitySchemes.Set(scheme.name, scheme)
+		.Ok(.())
+	}
+
+	/// Adds a named JSON Schema under `components.schemas`.
+	pub fun AddSchema(var self, name: String, jsonSchema: json.JsonValue) -> Unit ! OpenApiError {
+		if !IsValidComponentKey(name) {
+			return .Err(OpenApiError.New(.InvalidSpec, "invalid schema name: " + name))
+		}
+		if self.components.schemas.Has(name) {
+			return .Err(OpenApiError.New(.InvalidSpec, "duplicate schema name: " + name))
+		}
+		if self.components.schemas.Len() >= self.limits.maxSchemas {
+			return .Err(OpenApiError.New(.LimitExceeded, "schema count exceeds maxSchemas"))
+		}
+		self.components.schemas.Set(name, jsonSchema)
+		.Ok(.())
+	}
+
+	/// Registers an operation under `(method, path)` with method/path/limit/duplicate checks.
+	pub fun AddOperation(var self, method: String, path: String, op: Operation) -> Unit ! OpenApiError {
+		let normMethod = try NormalizeHttpMethod(method)
+		_ = try ExtractPathParams(path)
+		if op.parameters.Len() > self.limits.maxParamsPerOperation {
+			return .Err(OpenApiError.New(.LimitExceeded, "operation parameter count exceeds maxParamsPerOperation"))
+		}
+		if op.operationId.Len() > 0 {
+			if HasControlByte(op.operationId) {
+				return .Err(OpenApiError.New(.InvalidSpec, "operationId must not contain control characters"))
+			}
+			if self.opIds.Has(op.operationId) {
+				return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operationId: " + op.operationId))
+			}
+		}
+		var item = match self.paths.Get(path) {
+			.Some(existing) => existing
+			.None => {
+				if self.paths.Len() >= self.limits.maxPaths {
+					return .Err(OpenApiError.New(.LimitExceeded, "path count exceeds maxPaths"))
+				}
+				PathItem{}
+			}
+		}
+		if item.operations.Has(normMethod) {
+			return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operation: " + normMethod + " " + path))
+		}
+		if item.operations.Len() >= self.limits.maxOperationsPerPath {
+			return .Err(OpenApiError.New(.LimitExceeded, "operations per path exceeds maxOperationsPerPath"))
+		}
+		item.operations.Set(normMethod, op)
+		self.paths.Set(path, item)
+		if op.operationId.Len() > 0 {
+			self.opIds.Set(op.operationId, true)
+		}
+		.Ok(.())
+	}
+
+	/// Validates the entire OpenAPI 3.1.0 document, including limits, path parameters,
+	/// duplicate operation IDs, `$ref` targets, security schemes, and JSON nesting depth.
+	pub fun Validate(self) -> Unit ! OpenApiError {
+		if self.openapi != "3.1.0" {
+			return .Err(OpenApiError.New(.InvalidSpec, "openapi version must be '3.1.0'"))
+		}
+		if self.info.title.Len() == 0 || HasControlByte(self.info.title) {
+			return .Err(OpenApiError.New(.InvalidSpec, "info.title must be non-empty without control characters"))
+		}
+		if self.info.title.Len() > self.limits.maxTitleLen {
+			return .Err(OpenApiError.New(.LimitExceeded, "info.title exceeds maxTitleLen"))
+		}
+		if self.info.version.Len() == 0 || HasControlByte(self.info.version) {
+			return .Err(OpenApiError.New(.InvalidSpec, "info.version must be non-empty without control characters"))
+		}
+		if self.info.termsOfService.Len() > 0 {
+			try ValidateSafeUrl(self.info.termsOfService, false, self.limits.maxUrlLen, "info.termsOfService")
+		}
+		match self.info.contact {
+			.Some(c) => {
+				if c.url.Len() > 0 {
+					try ValidateSafeUrl(c.url, false, self.limits.maxUrlLen, "info.contact.url")
+				}
+			}
+			.None => .()
+		}
+		match self.info.license {
+			.Some(l) => {
+				if l.url.Len() > 0 {
+					try ValidateSafeUrl(l.url, false, self.limits.maxUrlLen, "info.license.url")
+				}
+			}
+			.None => .()
+		}
+		if self.servers.Len() > self.limits.maxServerCount {
+			return .Err(OpenApiError.New(.LimitExceeded, "server count exceeds maxServerCount"))
+		}
+		var i: I64 = 0
+		for i < self.servers.Len() {
+			try ValidateSafeUrl(self.servers[i].url, true, self.limits.maxUrlLen, "server url")
+			i += 1
+		}
+		if self.tags.Len() > self.limits.maxTagCount {
+			return .Err(OpenApiError.New(.LimitExceeded, "tag count exceeds maxTagCount"))
+		}
+		if self.components.schemas.Len() > self.limits.maxSchemas {
+			return .Err(OpenApiError.New(.LimitExceeded, "schema count exceeds maxSchemas"))
+		}
+		if self.components.securitySchemes.Len() > self.limits.maxSecuritySchemes {
+			return .Err(OpenApiError.New(.LimitExceeded, "security scheme count exceeds maxSecuritySchemes"))
+		}
+		for sName, schemaVal in self.components.schemas {
+			if !IsValidComponentKey(sName) {
+				return .Err(OpenApiError.New(.InvalidSpec, "invalid schema name: " + sName))
+			}
+			try ValidateJsonValue(schemaVal, 0, self.limits.maxJsonDepth, self.components.schemas)
+		}
+		for schName, scheme in self.components.securitySchemes {
+			if !IsValidComponentKey(schName) {
+				return .Err(OpenApiError.New(.InvalidSpec, "invalid security scheme name: " + schName))
+			}
+			if scheme.kind == .OpenIdConnect {
+				try ValidateSafeUrl(scheme.openIdConnectUrl, false, self.limits.maxUrlLen, "openIdConnectUrl")
+			}
+		}
+		i = 0
+		for i < self.security.Len() {
+			let req = self.security[i]
+			if !self.components.securitySchemes.Has(req.name) {
+				return .Err(OpenApiError.New(.InvalidSpec, "unknown global security scheme: " + req.name))
+			}
+			i += 1
+		}
+		if self.paths.Len() > self.limits.maxPaths {
+			return .Err(OpenApiError.New(.LimitExceeded, "path count exceeds maxPaths"))
+		}
+		let seenOpIds: Map[String, Bool] = [:]
+		for path, item in self.paths {
+			let pathParams = try ExtractPathParams(path)
+			if item.operations.Len() > self.limits.maxOperationsPerPath {
+				return .Err(OpenApiError.New(.LimitExceeded, "operations per path exceeds maxOperationsPerPath"))
+			}
+			for method, op in item.operations {
+				_ = try NormalizeHttpMethod(method)
+				if op.operationId.Len() > 0 {
+					if HasControlByte(op.operationId) {
+						return .Err(OpenApiError.New(.InvalidSpec, "operationId must not contain control characters"))
+					}
+					if seenOpIds.Has(op.operationId) {
+						return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operationId: " + op.operationId))
+					}
+					seenOpIds.Set(op.operationId, true)
+				}
+				if op.responses.Len() == 0 {
+					return .Err(OpenApiError.New(.InvalidSpec, "operation must define at least one response: " + method + " " + path))
+				}
+				if op.parameters.Len() > self.limits.maxParamsPerOperation {
+					return .Err(OpenApiError.New(.LimitExceeded, "operation parameter count exceeds maxParamsPerOperation"))
+				}
+				let declaredPathParams: Map[String, Bool] = [:]
+				var pi: I64 = 0
+				for pi < op.parameters.Len() {
+					let p = op.parameters[pi]
+					try ValidateParameter(p, self.limits.maxJsonDepth, self.components.schemas)
+					if p.location == .Path {
+						declaredPathParams.Set(p.name, true)
+					}
+					pi += 1
+				}
+				pi = 0
+				for pi < pathParams.Len() {
+					let needed = pathParams[pi]
+					if !declaredPathParams.Has(needed) {
+						return .Err(OpenApiError.New(.InvalidSpec, "missing path parameter '{" + needed + "}' on " + method + " " + path))
+					}
+					pi += 1
+				}
+				match op.requestBody {
+					.Some(rb) => {
+						for _, mt in rb.content {
+							try ValidateMediaType(mt, self.limits.maxJsonDepth, self.components.schemas)
+						}
+					}
+					.None => .()
+				}
+				for _, resp in op.responses {
+					for _, hParam in resp.headers {
+						try ValidateParameter(hParam, self.limits.maxJsonDepth, self.components.schemas)
+					}
+					for _, mt in resp.content {
+						try ValidateMediaType(mt, self.limits.maxJsonDepth, self.components.schemas)
+					}
+				}
+				var si: I64 = 0
+				for si < op.security.Len() {
+					let req = op.security[si]
+					if !self.components.securitySchemes.Has(req.name) {
+						return .Err(OpenApiError.New(.InvalidSpec, "unknown security scheme '" + req.name + "' on " + method + " " + path))
+					}
+					si += 1
+				}
+			}
+		}
+		.Ok(.())
+	}
+}

@@ -1,0 +1,109 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.json
+import std.testing
+
+fun BenchUserSchema() -> json.JsonValue {
+	let props: Map[String, json.JsonValue] = [:]
+	let idObj: Map[String, json.JsonValue] = [:]
+	idObj.Set("type", json.JsonValue.Str("integer"))
+	props.Set("id", json.JsonValue.Obj(idObj))
+	let nameObj: Map[String, json.JsonValue] = [:]
+	nameObj.Set("type", json.JsonValue.Str("string"))
+	props.Set("name", json.JsonValue.Obj(nameObj))
+	let obj: Map[String, json.JsonValue] = [:]
+	obj.Set("type", json.JsonValue.Str("object"))
+	obj.Set("properties", json.JsonValue.Obj(props))
+	json.JsonValue.Obj(obj)
+}
+
+fun BenchIntSchema() -> json.JsonValue {
+	let obj: Map[String, json.JsonValue] = [:]
+	obj.Set("type", json.JsonValue.Str("integer"))
+	json.JsonValue.Obj(obj)
+}
+
+fun BenchBuildSampleDoc(pathCount: I64, salt: I64) -> OpenApiDoc {
+	var doc = OpenApiDoc.New("Bench API " + salt.ToString(), "1.0.0")
+	_ = doc.AddServer("https://api.example.com/v1", "Production")
+	_ = doc.AddBearerAuth("bearerAuth")
+	_ = doc.AddSchema("User", BenchUserSchema())
+	let res: Map[String, Response] = [:]
+	res.Set("200", Response.JsonRef("OK", "User"))
+	let idParam = Parameter.PathParam("id", "Identifier", BenchIntSchema())
+	var i: I64 = 0
+	for i < pathCount {
+		let path = "/api/v1/r/" + i.ToString() + "/{id}"
+		let op = Operation{
+			operationId: "get_r_" + i.ToString()
+			summary: "Get resource " + i.ToString()
+			parameters: [idParam]
+			responses: res
+			security: [SecurityRequirement{ name: "bearerAuth" }]
+		}
+		match doc.AddOperation("GET", path, op) {
+			.Ok(_) => .()
+			.Err(e) => panic ("BenchBuildSampleDoc failed: " + e.ToString())
+		}
+		i += 1
+	}
+	doc
+}
+
+@Bench
+fun BenchBuild100Paths(b: ^testing.Bench) {
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let salt = counter[0]
+		let doc = BenchBuildSampleDoc(100, salt)
+		b.Keep(doc.paths.Len())
+		counter.Set(0, salt + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchSerializeJson(b: ^testing.Bench) {
+	let docs: List[OpenApiDoc] = [BenchBuildSampleDoc(50, 0), BenchBuildSampleDoc(50, 1), BenchBuildSampleDoc(50, 2), BenchBuildSampleDoc(50, 3)]
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let idx = counter[0] % docs.Len()
+		match docs[idx].ToJson() {
+			.Ok(s) => b.Keep(s.Len())
+			.Err(e) => panic ("BenchSerializeJson failed: " + e.ToString())
+		}
+		counter.Set(0, counter[0] + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchRenderHtml(b: ^testing.Bench) {
+	let titles: List[String] = ["Orders API", "Payments & Billing <v2>", "User Service \"Internal\"", "Gateway </script> Safe"]
+	let specs: List[String] = ["/openapi.json", "/api/v1/openapi.json", "https://api.example.com/spec.json", "/docs/schema.json"]
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let idx = counter[0] % titles.Len()
+		match RenderSwaggerHtml(specs[idx], titles[idx], "/assets/swagger-ui-bundle.js") {
+			.Ok(html) => b.Keep(html.Len())
+			.Err(e) => panic ("BenchRenderHtml failed: " + e.ToString())
+		}
+		counter.Set(0, counter[0] + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchValidateDoc(b: ^testing.Bench) {
+	let docs: List[OpenApiDoc] = [BenchBuildSampleDoc(100, 0), BenchBuildSampleDoc(100, 1)]
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let idx = counter[0] % docs.Len()
+		match docs[idx].Validate() {
+			.Ok(_) => b.Keep(true)
+			.Err(e) => panic ("BenchValidateDoc failed: " + e.ToString())
+		}
+		counter.Set(0, counter[0] + 1)
+	})
+	b.Keep(counter[0])
+}
