@@ -1,0 +1,78 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+OpenAPI 3.1.0 builder and strict validator.
+- `pub fun OpenApiDoc.New(title: String, version: String) -> OpenApiDoc` — Creates a new OpenAPI 3.1.0 document with default limits.
+- `pub fun OpenApiDoc.NewWithLimits(title: String, version: String, limits: OpenApiLimits) -> OpenApiDoc` — Creates a new OpenAPI 3.1.0 document with explicit resource limits.
+- `pub fun OpenApiDoc.AddServer(var self, url: String, description: String) -> Result[Unit,OpenApiError]` — Adds a validated server entry to the document.
+- `pub fun OpenApiDoc.AddTag(var self, name: String, description: String) -> Result[Unit,OpenApiError]` — Adds a tag metadata entry to the document.
+- `pub fun OpenApiDoc.AddBearerAuth(var self, name: String) -> Result[Unit,OpenApiError]` — Registers an HTTP Bearer JWT security scheme under `components.securitySchemes`.
+- `pub fun OpenApiDoc.AddApiKeyAuth(var self, name: String, headerName: String) -> Result[Unit,OpenApiError]` — Registers an HTTP header API key security scheme under `components.securitySchemes`.
+- `pub fun OpenApiDoc.AddSecurityScheme(var self, scheme: SecurityScheme) -> Result[Unit,OpenApiError]` — Registers a custom `SecurityScheme` under `components.securitySchemes`.
+- `pub fun OpenApiDoc.AddSchema(var self, name: String, jsonSchema: json.JsonValue) -> Result[Unit,OpenApiError]` — Adds a named JSON Schema under `components.schemas`.
+- `pub fun OpenApiDoc.AddOperation(var self, method: String, path: String, op: Operation) -> Result[Unit,OpenApiError]` — Registers an operation under `(method, path)` with method/path/limit/duplicate checks.
+- `pub fun OpenApiDoc.Validate(self) -> Result[Unit,OpenApiError]` — Validates the entire OpenAPI 3.1.0 document, including limits, path parameters,
+- `pub enum OpenApiErrorKind { InvalidSpec DuplicateOperation InvalidUrl LimitExceeded }` — Error category returned by fallible `openapi` APIs.
+- `pub fun OpenApiErrorKind.ToString(self) -> String` — Returns the canonical lowercase name of this error kind.
+- `pub struct OpenApiError { pub kind: OpenApiErrorKind pub message: String }` — Structured error returned by fallible `openapi` operations.
+- `pub fun OpenApiError.New(kind: OpenApiErrorKind, message: String) -> OpenApiError` — Creates an error with an explicit kind and diagnostic message.
+- `pub fun OpenApiError.Kind(self) -> OpenApiErrorKind` — Returns the structured error kind.
+- `pub fun OpenApiError.ToString(self) -> String` — Returns a single-line diagnostic prefixed with `"openapi: "`.
+- `pub fun EscapeHtml(s: String) -> String` — Escapes HTML text and quoted attribute special characters (`&`, `<`, `>`, `"`, `'`).
+- `pub fun EscapeJsString(s: String) -> String` — Escapes a string for safe embedding inside a double-quoted JavaScript string literal
+- `pub fun RenderSwaggerHtml(specUrl: String, title: String, scriptUrl: String) -> Result[String,OpenApiError]` — Validates and renders a Swagger UI HTML page loading `specUrl` via `scriptUrl`
+- `pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> Result[String,OpenApiError]` — Renders a Swagger UI HTML page using explicit `SwaggerHtmlOptions`.
+- `pub fun OpenApiDoc.ToJsonValue(self) -> Result[json.JsonValue,OpenApiError]` — Validates and converts this document into an `std.json.JsonValue`.
+- `pub fun OpenApiDoc.ToJson(self) -> Result[String,OpenApiError]` — Validates and serializes this document as compact, key-sorted, deterministic JSON.
+- `pub fun OpenApiDoc.ToJsonPretty(self, indent: I64) -> Result[String,OpenApiError]` — Validates and serializes this document as key-sorted deterministic JSON with `indent` spaces.
+- `pub struct OpenApiLimits { pub maxPaths: I64 pub maxSchemas: I64 pub maxOperationsPerPath: I64 pub maxParamsPerOperation: I64 pub maxJsonDepth: I64 pub maxUrlLen: I64 pub maxTitleLen: I64 pub maxTagCount: I64 pub maxServerCount: I64 pub maxSecuritySchemes: I64 }` — Pre-allocation and validation resource limits for `OpenApiDoc` and HTML rendering.
+- `pub fun OpenApiLimits.Default() -> OpenApiLimits` — Returns the default `OpenApiLimits`.
+- `pub struct Contact { pub name: String pub url: String pub email: String }` — Contact information for the exposed API.
+- `pub struct License { pub name: String pub identifier: String pub url: String }` — License information for the exposed API.
+- `pub struct Info { pub title: String pub version: String pub summary: String pub description: String pub termsOfService: String pub contact: Option[Contact] pub license: Option[License] }` — OpenAPI 3.1.0 `Info` object.
+- `pub struct Server { pub url: String pub description: String }` — OpenAPI 3.1.0 `Server` object.
+- `pub struct Tag { pub name: String pub description: String }` — OpenAPI 3.1.0 `Tag` metadata object.
+- `pub enum ParamIn { Query Header Path Cookie }` — Location of an OpenAPI operation parameter.
+- `pub fun ParamIn.AsWire(self) -> String` — Returns the OpenAPI wire string (`"query"`, `"header"`, `"path"`, or `"cookie"`).
+- `pub fun ParamIn.ToString(self) -> String`
+- `pub struct Parameter { pub name: String pub location: ParamIn pub description: String pub required: Bool pub deprecated: Bool pub schema: Option[json.JsonValue] pub schemaRef: String pub example: Option[json.JsonValue] }` — OpenAPI 3.1.0 `Parameter` object.
+- `pub fun Parameter.PathParam(name: String, description: String, schema: json.JsonValue) -> Parameter` — Creates a required path parameter with an inline JSON schema.
+- `pub fun Parameter.QueryParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter` — Creates a query parameter with an inline JSON schema.
+- `pub fun Parameter.HeaderParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter` — Creates a header parameter with an inline JSON schema.
+- `pub fun Parameter.CookieParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter` — Creates a cookie parameter with an inline JSON schema.
+- `pub struct MediaType { pub schema: Option[json.JsonValue] pub schemaRef: String pub example: Option[json.JsonValue] }` — OpenAPI 3.1.0 `MediaType` object.
+- `pub fun MediaType.Json(schema: json.JsonValue) -> MediaType` — Creates a media type with an inline JSON schema.
+- `pub fun MediaType.Ref(name: String) -> MediaType` — Creates a media type referencing `#/components/schemas/<name>`.
+- `pub struct RequestBody { pub description: String pub required: Bool pub content: Map[String,MediaType] }` — OpenAPI 3.1.0 `RequestBody` object.
+- `pub fun RequestBody.Json(description: String, required: Bool, schema: json.JsonValue) -> RequestBody` — Creates a JSON request body with an inline schema.
+- `pub fun RequestBody.JsonRef(description: String, required: Bool, schemaName: String) -> RequestBody` — Creates a JSON request body referencing `#/components/schemas/<schemaName>`.
+- `pub struct Response { pub description: String pub content: Map[String,MediaType] pub headers: Map[String,Parameter] }` — OpenAPI 3.1.0 `Response` object.
+- `pub fun Response.Ok(description: String) -> Response` — Creates a response with only a description (e.g., `204 No Content`).
+- `pub fun Response.Json(description: String, schema: json.JsonValue) -> Response` — Creates a JSON response with an inline schema.
+- `pub fun Response.JsonRef(description: String, schemaName: String) -> Response` — Creates a JSON response referencing `#/components/schemas/<schemaName>`.
+- `pub struct SecurityRequirement { pub name: String pub scopes: List[String] }` — OpenAPI 3.1.0 `SecurityRequirement` entry.
+- `pub enum SecuritySchemeKind { Bearer ApiKey HttpBasic OAuth2 OpenIdConnect }` — Supported OpenAPI security scheme kinds.
+- `pub enum ApiKeyIn { Header Query Cookie }` — Location of an API key security scheme credential.
+- `pub fun ApiKeyIn.AsWire(self) -> String` — Returns the OpenAPI wire string (`"header"`, `"query"`, or `"cookie"`).
+- `pub struct SecurityScheme { pub name: String pub kind: SecuritySchemeKind pub description: String pub bearerFormat: String pub apiKeyName: String pub apiKeyIn: ApiKeyIn pub openIdConnectUrl: String }` — OpenAPI 3.1.0 `SecurityScheme` object.
+- `pub struct Operation { pub operationId: String pub summary: String pub description: String pub tags: List[String] pub parameters: List[Parameter] pub requestBody: Option[RequestBody] pub responses: Map[String,Response] pub security: List[SecurityRequirement] pub deprecated: Bool }` — OpenAPI 3.1.0 `Operation` object.
+- `pub fun Operation.New(summary: String) -> Operation` — Creates an operation with a summary line.
+- `pub struct PathItem { pub summary: String pub description: String pub operations: Map[String,Operation] }` — OpenAPI 3.1.0 `PathItem` object keyed by lowercased HTTP method.
+- `pub struct Components { pub schemas: Map[String,json.JsonValue] pub securitySchemes: Map[String,SecurityScheme] }` — OpenAPI 3.1.0 `Components` object.
+- `pub struct OpenApiDoc { pub openapi: String pub info: Info pub servers: List[Server] pub tags: List[Tag] pub paths: Map[String,PathItem] pub components: Components pub security: List[SecurityRequirement] pub limits: OpenApiLimits /* private fields */ }` — Root OpenAPI 3.1.0 document builder.
+- `pub struct SwaggerHtmlOptions { pub specUrl: String pub title: String pub scriptUrl: String pub cssUrl: String pub domId: String pub limits: OpenApiLimits }` — Options for rendering a self-contained Swagger UI HTML page.
+- `pub fun SchemaRef(name: String) -> json.JsonValue` — Builds a JSON Schema `$ref` object pointing to `#/components/schemas/<name>`.
+
