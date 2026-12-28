@@ -155,7 +155,6 @@ fun NormalizeHttpMethod(method: String) -> String ! OpenApiError {
 
 fun ExtractPathParams(path: String) -> List[String] ! OpenApiError {
 	let out: List[String] = []
-	let seen: Map[String, Bool] = [:]
 	if path.Len() == 0 || path.ByteAt(0) != b'/' {
 		return .Err(OpenApiError.New(.InvalidSpec, "path must start with '/': " + path))
 	}
@@ -189,10 +188,16 @@ fun ExtractPathParams(path: String) -> List[String] ! OpenApiError {
 				return .Err(OpenApiError.New(.InvalidSpec, "empty path parameter '{}' in template: " + path))
 			}
 			let paramName = path.Slice(start, j)
-			if seen.Has(paramName) {
-				return .Err(OpenApiError.New(.InvalidSpec, "duplicate path parameter '{" + paramName + "}' in template: " + path))
+			var k: I64 = 0
+			for k < out.Len() {
+				if out[k] == paramName {
+					return .Err(OpenApiError.New(
+						.InvalidSpec,
+						"duplicate path parameter '{" + paramName + "}' in template: " + path,
+					))
+				}
+				k += 1
 			}
-			seen.Set(paramName, true)
 			out.Push(paramName)
 			i = j + 1
 		} else {
@@ -542,20 +547,25 @@ def OpenApiDoc {
 				if op.parameters.Len() > self.limits.maxParamsPerOperation {
 					return .Err(OpenApiError.New(.LimitExceeded, "operation parameter count exceeds maxParamsPerOperation"))
 				}
-				let declaredPathParams: Map[String, Bool] = [:]
 				var pi: I64 = 0
 				for pi < op.parameters.Len() {
-					let p = op.parameters[pi]
-					try ValidateParameter(p, self.limits.maxJsonDepth, self.components.schemas)
-					if p.location == .Path {
-						declaredPathParams.Set(p.name, true)
-					}
+					try ValidateParameter(op.parameters[pi], self.limits.maxJsonDepth, self.components.schemas)
 					pi += 1
 				}
 				pi = 0
 				for pi < pathParams.Len() {
 					let needed = pathParams[pi]
-					if !declaredPathParams.Has(needed) {
+					var found = false
+					var pj: I64 = 0
+					for pj < op.parameters.Len() {
+						let p = op.parameters[pj]
+						if p.location == .Path && p.name == needed {
+							found = true
+							break
+						}
+						pj += 1
+					}
+					if !found {
 						return .Err(OpenApiError.New(
 							.InvalidSpec,
 							"missing path parameter '{" + needed + "}' on " + method + " " + path,
