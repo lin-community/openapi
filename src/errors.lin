@@ -41,7 +41,9 @@ def OpenApiError {
 def OpenApiError: ToString {
 	/// Returns a single-line diagnostic prefixed with `"openapi: "`.
 	pub fun ToString(self) -> String {
-		if self.message.Len() == 0 { return "openapi: " + self.kind.ToString() }
+		if self.message.Len() == 0 {
+			return "openapi: " + self.kind.ToString()
+		}
 		"openapi: " + self.kind.ToString() + ": " + self.message
 	}
 }

@@ -8,7 +8,9 @@ fun HasControlByte(s: String) -> Bool {
 	var i: I64 = 0
 	for i < n {
 		let b = s.ByteAt(i)
-		if b < 0x20u8 || b == 0x7Fu8 { return true }
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return true
+		}
 		i += 1
 	}
 	false
@@ -26,7 +28,9 @@ fun AsciiLower(s: String) -> String {
 		}
 		i += 1
 	}
-	if !needsLower { return s }
+	if !needsLower {
+		return s
+	}
 	let sb = StringBuilder.WithCapacity(n)
 	i = 0
 	for i < n {
@@ -43,12 +47,17 @@ fun AsciiLower(s: String) -> String {
 
 fun IsValidComponentKey(name: String) -> Bool {
 	let n = name.Len()
-	if n == 0 || n > 128 { return false }
+	if n == 0 || n > 128 {
+		return false
+	}
 	var i: I64 = 0
 	for i < n {
 		let b = name.ByteAt(i)
-		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'.' || b == b'-' || b == b'_'
-		if !ok { return false }
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'.' || b == b'-' || b == b'_'
+		if !ok {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -73,7 +82,9 @@ fun TrimAsciiSpace(s: String) -> String {
 			break
 		}
 	}
-	if lo == 0 && hi == s.Len() { return s }
+	if lo == 0 && hi == s.Len() {
+		return s
+	}
 	s.Slice(lo, hi)
 }
 
@@ -109,7 +120,9 @@ fun ValidateSafeUrl(url: String, allowRelative: Bool, maxLen: I64, label: String
 			colonIdx = i
 			break
 		}
-		if b == b'/' || b == b'?' || b == b'#' { break }
+		if b == b'/' || b == b'?' || b == b'#' {
+			break
+		}
 		i += 1
 	}
 	if colonIdx >= 0 {
@@ -133,7 +146,8 @@ fun ValidateSafeUrl(url: String, allowRelative: Bool, maxLen: I64, label: String
 
 fun NormalizeHttpMethod(method: String) -> String ! OpenApiError {
 	let m = AsciiLower(TrimAsciiSpace(method))
-	if m == "get" || m == "put" || m == "post" || m == "delete" || m == "options" || m == "head" || m == "patch" || m == "trace" {
+	if m == "get" || m == "put" || m == "post" || m == "delete" || m == "options" ||
+			m == "head" || m == "patch" || m == "trace" {
 		return .Ok(m)
 	}
 	.Err(OpenApiError.New(.InvalidSpec, "unsupported HTTP method: " + method))
@@ -188,7 +202,12 @@ fun ExtractPathParams(path: String) -> List[String] ! OpenApiError {
 	.Ok(out)
 }
 
-fun ValidateJsonValue(v: json.JsonValue, depth: I64, maxDepth: I64, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+fun ValidateJsonValue(
+	v: json.Value,
+	depth: I64,
+	maxDepth: I64,
+	schemas: Map[String, json.Value],
+) -> Unit ! OpenApiError {
 	match v {
 		.Null => .Ok(.())
 		.Bool(_) => .Ok(.())
@@ -239,7 +258,7 @@ fun ValidateJsonValue(v: json.JsonValue, depth: I64, maxDepth: I64, schemas: Map
 	}
 }
 
-fun ValidateSchemaRefName(refName: String, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+fun ValidateSchemaRefName(refName: String, schemas: Map[String, json.Value]) -> Unit ! OpenApiError {
 	if !IsValidComponentKey(refName) {
 		return .Err(OpenApiError.New(.InvalidSpec, "invalid schemaRef name: " + refName))
 	}
@@ -249,7 +268,7 @@ fun ValidateSchemaRefName(refName: String, schemas: Map[String, json.JsonValue])
 	.Ok(.())
 }
 
-fun ValidateMediaType(mt: MediaType, maxDepth: I64, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+fun ValidateMediaType(mt: MediaType, maxDepth: I64, schemas: Map[String, json.Value]) -> Unit ! OpenApiError {
 	let hasSchema = match mt.schema {
 		.Some(_) => true
 		.None => false
@@ -272,7 +291,7 @@ fun ValidateMediaType(mt: MediaType, maxDepth: I64, schemas: Map[String, json.Js
 	.Ok(.())
 }
 
-fun ValidateParameter(p: Parameter, maxDepth: I64, schemas: Map[String, json.JsonValue]) -> Unit ! OpenApiError {
+fun ValidateParameter(p: Parameter, maxDepth: I64, schemas: Map[String, json.Value]) -> Unit ! OpenApiError {
 	if p.name.Len() == 0 || HasControlByte(p.name) {
 		return .Err(OpenApiError.New(.InvalidSpec, "parameter name must be non-empty without control characters"))
 	}
@@ -354,7 +373,8 @@ def OpenApiDoc {
 		if !IsValidComponentKey(scheme.name) {
 			return .Err(OpenApiError.New(.InvalidSpec, "invalid security scheme name: " + scheme.name))
 		}
-		if !self.components.securitySchemes.Has(scheme.name) && self.components.securitySchemes.Len() >= self.limits.maxSecuritySchemes {
+		if !self.components.securitySchemes.Has(scheme.name) &&
+				self.components.securitySchemes.Len() >= self.limits.maxSecuritySchemes {
 			return .Err(OpenApiError.New(.LimitExceeded, "security scheme count exceeds maxSecuritySchemes"))
 		}
 		if scheme.kind == .ApiKey && (scheme.apiKeyName.Len() == 0 || HasControlByte(scheme.apiKeyName)) {
@@ -368,7 +388,7 @@ def OpenApiDoc {
 	}
 
 	/// Adds a named JSON Schema under `components.schemas`.
-	pub fun AddSchema(var self, name: String, jsonSchema: json.JsonValue) -> Unit ! OpenApiError {
+	pub fun AddSchema(var self, name: String, jsonSchema: json.Value) -> Unit ! OpenApiError {
 		if !IsValidComponentKey(name) {
 			return .Err(OpenApiError.New(.InvalidSpec, "invalid schema name: " + name))
 		}
@@ -397,7 +417,7 @@ def OpenApiDoc {
 				return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operationId: " + op.operationId))
 			}
 		}
-		var item = match self.paths.Get(path) {
+		let item = match self.paths.Get(path) {
 			.Some(existing) => existing
 			.None => {
 				if self.paths.Len() >= self.limits.maxPaths {
@@ -514,7 +534,10 @@ def OpenApiDoc {
 					seenOpIds.Set(op.operationId, true)
 				}
 				if op.responses.Len() == 0 {
-					return .Err(OpenApiError.New(.InvalidSpec, "operation must define at least one response: " + method + " " + path))
+					return .Err(OpenApiError.New(
+						.InvalidSpec,
+						"operation must define at least one response: " + method + " " + path,
+					))
 				}
 				if op.parameters.Len() > self.limits.maxParamsPerOperation {
 					return .Err(OpenApiError.New(.LimitExceeded, "operation parameter count exceeds maxParamsPerOperation"))
@@ -533,7 +556,10 @@ def OpenApiDoc {
 				for pi < pathParams.Len() {
 					let needed = pathParams[pi]
 					if !declaredPathParams.Has(needed) {
-						return .Err(OpenApiError.New(.InvalidSpec, "missing path parameter '{" + needed + "}' on " + method + " " + path))
+						return .Err(OpenApiError.New(
+							.InvalidSpec,
+							"missing path parameter '{" + needed + "}' on " + method + " " + path,
+						))
 					}
 					pi += 1
 				}
@@ -557,7 +583,10 @@ def OpenApiDoc {
 				for si < op.security.Len() {
 					let req = op.security[si]
 					if !self.components.securitySchemes.Has(req.name) {
-						return .Err(OpenApiError.New(.InvalidSpec, "unknown security scheme '" + req.name + "' on " + method + " " + path))
+						return .Err(OpenApiError.New(
+							.InvalidSpec,
+							"unknown security scheme '" + req.name + "' on " + method + " " + path,
+						))
 					}
 					si += 1
 				}

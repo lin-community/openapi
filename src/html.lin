@@ -13,7 +13,9 @@ pub fun EscapeHtml(s: String) -> String {
 		}
 		i += 1
 	}
-	if !needsEscape { return s }
+	if !needsEscape {
+		return s
+	}
 	let sb = StringBuilder.WithCapacity(n + 16)
 	i = 0
 	for i < n {
@@ -47,9 +49,9 @@ pub fun EscapeJsString(s: String) -> String {
 	for i < n {
 		let b = s.ByteAt(i)
 		if b == b'\\' {
-			sb.Append("\\\\")
+			sb.Append(#"\\"#)
 		} else if b == b'"' {
-			sb.Append("\\\"")
+			sb.Append(#"\""#)
 		} else if b == b'\'' {
 			sb.Append("\\u0027")
 		} else if b == b'<' {
@@ -67,8 +69,8 @@ pub fun EscapeJsString(s: String) -> String {
 		} else if b == b'\t' {
 			sb.Append("\\t")
 		} else if b < 0x20u8 || b == 0x7Fu8 {
-			let hi = b as I64 >> 4 & 15
-			let lo = b as I64 & 15
+			let hi = ((b as I64) >> 4) & 15
+			let lo = (b as I64) & 15
 			sb.Append("\\u00")
 			sb.AppendByte(hex.ByteAt(hi))
 			sb.AppendByte(hex.ByteAt(lo))
@@ -93,7 +95,8 @@ fun ValidateDomId(domId: String) -> Unit ! OpenApiError {
 	var i: I64 = 0
 	for i < domId.Len() {
 		let b = domId.ByteAt(i)
-		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'_'
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'-' || b == b'_'
 		if !ok {
 			return .Err(OpenApiError.New(.InvalidSpec, "Swagger DOM id contains invalid character"))
 		}
@@ -103,7 +106,125 @@ fun ValidateDomId(domId: String) -> Unit ! OpenApiError {
 }
 
 /// Inline Lin Cyan Editorial CSS overrides for Swagger UI (no external logos or URLs).
-const SWAGGER_LIN_THEME_CSS: String = ":root {\n  --lin-accent: #0EA5E9;\n  --lin-accent-2: #06B6D4;\n  --lin-bg: #F8FAFC;\n  --lin-surface: #FFFFFF;\n  --lin-border: #E2E8F0;\n  --lin-text: #0F172A;\n  --lin-muted: #64748B;\n  --lin-header: #F1F5F9;\n  --lin-radius-card: 10px;\n  --lin-radius-btn: 6px;\n}\nhtml, body {\n  margin: 0;\n  padding: 0;\n  background: var(--lin-bg);\n  color: var(--lin-text);\n  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif;\n  line-height: 1.45;\n}\n.swagger-ui .topbar { display: none; }\n.swagger-ui .wrapper {\n  max-width: 1200px;\n  margin: 0 auto;\n  padding: 24px 32px;\n}\n.swagger-ui .info { margin: 16px 0 32px; }\n.swagger-ui .info .title {\n  color: var(--lin-text);\n  letter-spacing: -0.02em;\n}\n.swagger-ui .info p, .swagger-ui .info li { color: var(--lin-muted); }\n.swagger-ui .scheme-container {\n  background: var(--lin-surface);\n  border: 1px solid var(--lin-border);\n  border-radius: var(--lin-radius-card);\n  box-shadow: none;\n  padding: 16px 24px;\n  margin: 0 0 24px;\n}\n.swagger-ui .opblock-tag {\n  border-bottom: 1px solid var(--lin-border);\n  color: var(--lin-text);\n  padding: 12px 0;\n  margin: 24px 0 12px;\n}\n.swagger-ui .opblock {\n  background: var(--lin-surface);\n  border: 1px solid var(--lin-border);\n  border-radius: var(--lin-radius-card);\n  box-shadow: none;\n  margin: 0 0 12px;\n  overflow: hidden;\n}\n.swagger-ui .opblock .opblock-summary {\n  padding: 10px 16px;\n  border-bottom-color: var(--lin-border);\n}\n.swagger-ui .opblock .opblock-summary-path {\n  color: var(--lin-text);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n.swagger-ui .opblock .opblock-summary-description { color: var(--lin-muted); }\n.swagger-ui .opblock .opblock-summary-method {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 12px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n  min-width: 72px;\n  padding: 6px 10px;\n  border-radius: var(--lin-radius-btn);\n  box-shadow: none;\n  text-shadow: none;\n  color: #FFFFFF;\n}\n.swagger-ui .opblock.opblock-get { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-get .opblock-summary-method { background: linear-gradient(135deg, #0EA5E9, #06B6D4); }\n.swagger-ui .opblock.opblock-post { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-post .opblock-summary-method { background: #10B981; }\n.swagger-ui .opblock.opblock-put { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-put .opblock-summary-method { background: #F59E0B; }\n.swagger-ui .opblock.opblock-delete { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-delete .opblock-summary-method { background: #F43F5E; }\n.swagger-ui .opblock.opblock-patch { border-color: var(--lin-border); background: var(--lin-surface); }\n.swagger-ui .opblock.opblock-patch .opblock-summary-method { background: #06B6D4; }\n.swagger-ui .btn,\n.swagger-ui input[type=\"text\"],\n.swagger-ui select,\n.swagger-ui textarea {\n  border-radius: var(--lin-radius-btn);\n  border-color: var(--lin-border);\n}\n.swagger-ui .btn.execute {\n  background: linear-gradient(135deg, #0EA5E9, #06B6D4);\n  border-color: #0EA5E9;\n  color: #FFFFFF;\n}\n.swagger-ui .btn.authorize {\n  border-color: #0EA5E9;\n  color: #0EA5E9;\n}\n.swagger-ui .models {\n  background: var(--lin-surface);\n  border: 1px solid var(--lin-border);\n  border-radius: var(--lin-radius-card);\n  margin: 24px 0;\n}\n.swagger-ui table thead tr th {\n  background: var(--lin-header);\n  color: var(--lin-text);\n  border-bottom: 1px solid var(--lin-border);\n}\n.swagger-ui table tbody tr td {\n  border-bottom: 1px solid var(--lin-border);\n  color: var(--lin-text);\n}\n"
+const SWAGGER_LIN_THEME_CSS: String = """
+	:root {
+	  --lin-accent: #0EA5E9;
+	  --lin-accent-2: #06B6D4;
+	  --lin-bg: #F8FAFC;
+	  --lin-surface: #FFFFFF;
+	  --lin-border: #E2E8F0;
+	  --lin-text: #0F172A;
+	  --lin-muted: #64748B;
+	  --lin-header: #F1F5F9;
+	  --lin-radius-card: 10px;
+	  --lin-radius-btn: 6px;
+	}
+	html, body {
+	  margin: 0;
+	  padding: 0;
+	  background: var(--lin-bg);
+	  color: var(--lin-text);
+	  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	  line-height: 1.45;
+	}
+	.swagger-ui .topbar { display: none; }
+	.swagger-ui .wrapper {
+	  max-width: 1200px;
+	  margin: 0 auto;
+	  padding: 24px 32px;
+	}
+	.swagger-ui .info { margin: 16px 0 32px; }
+	.swagger-ui .info .title {
+	  color: var(--lin-text);
+	  letter-spacing: -0.02em;
+	}
+	.swagger-ui .info p, .swagger-ui .info li { color: var(--lin-muted); }
+	.swagger-ui .scheme-container {
+	  background: var(--lin-surface);
+	  border: 1px solid var(--lin-border);
+	  border-radius: var(--lin-radius-card);
+	  box-shadow: none;
+	  padding: 16px 24px;
+	  margin: 0 0 24px;
+	}
+	.swagger-ui .opblock-tag {
+	  border-bottom: 1px solid var(--lin-border);
+	  color: var(--lin-text);
+	  padding: 12px 0;
+	  margin: 24px 0 12px;
+	}
+	.swagger-ui .opblock {
+	  background: var(--lin-surface);
+	  border: 1px solid var(--lin-border);
+	  border-radius: var(--lin-radius-card);
+	  box-shadow: none;
+	  margin: 0 0 12px;
+	  overflow: hidden;
+	}
+	.swagger-ui .opblock .opblock-summary {
+	  padding: 10px 16px;
+	  border-bottom-color: var(--lin-border);
+	}
+	.swagger-ui .opblock .opblock-summary-path {
+	  color: var(--lin-text);
+	  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	}
+	.swagger-ui .opblock .opblock-summary-description { color: var(--lin-muted); }
+	.swagger-ui .opblock .opblock-summary-method {
+	  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	  font-size: 12px;
+	  font-weight: 600;
+	  letter-spacing: 0.04em;
+	  min-width: 72px;
+	  padding: 6px 10px;
+	  border-radius: var(--lin-radius-btn);
+	  box-shadow: none;
+	  text-shadow: none;
+	  color: #FFFFFF;
+	}
+	.swagger-ui .opblock.opblock-get { border-color: var(--lin-border); background: var(--lin-surface); }
+	.swagger-ui .opblock.opblock-get .opblock-summary-method { background: linear-gradient(135deg, #0EA5E9, #06B6D4); }
+	.swagger-ui .opblock.opblock-post { border-color: var(--lin-border); background: var(--lin-surface); }
+	.swagger-ui .opblock.opblock-post .opblock-summary-method { background: #10B981; }
+	.swagger-ui .opblock.opblock-put { border-color: var(--lin-border); background: var(--lin-surface); }
+	.swagger-ui .opblock.opblock-put .opblock-summary-method { background: #F59E0B; }
+	.swagger-ui .opblock.opblock-delete { border-color: var(--lin-border); background: var(--lin-surface); }
+	.swagger-ui .opblock.opblock-delete .opblock-summary-method { background: #F43F5E; }
+	.swagger-ui .opblock.opblock-patch { border-color: var(--lin-border); background: var(--lin-surface); }
+	.swagger-ui .opblock.opblock-patch .opblock-summary-method { background: #06B6D4; }
+	.swagger-ui .btn,
+	.swagger-ui input[type="text"],
+	.swagger-ui select,
+	.swagger-ui textarea {
+	  border-radius: var(--lin-radius-btn);
+	  border-color: var(--lin-border);
+	}
+	.swagger-ui .btn.execute {
+	  background: linear-gradient(135deg, #0EA5E9, #06B6D4);
+	  border-color: #0EA5E9;
+	  color: #FFFFFF;
+	}
+	.swagger-ui .btn.authorize {
+	  border-color: #0EA5E9;
+	  color: #0EA5E9;
+	}
+	.swagger-ui .models {
+	  background: var(--lin-surface);
+	  border: 1px solid var(--lin-border);
+	  border-radius: var(--lin-radius-card);
+	  margin: 24px 0;
+	}
+	.swagger-ui table thead tr th {
+	  background: var(--lin-header);
+	  color: var(--lin-text);
+	  border-bottom: 1px solid var(--lin-border);
+	}
+	.swagger-ui table tbody tr td {
+	  border-bottom: 1px solid var(--lin-border);
+	  color: var(--lin-text);
+	}
+
+	"""
 
 /// Validates and renders a Swagger UI HTML page loading `specUrl` via `scriptUrl`
 /// with inline Lin cyan editorial styling overrides and zero external brand logos.
@@ -138,14 +259,14 @@ pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError
 	let safeDomId = opts.domId
 
 	let sb = StringBuilder.WithCapacity(768 + SWAGGER_LIN_THEME_CSS.Len() + opts.specUrl.Len() + opts.scriptUrl.Len() + opts.title.Len())
-	sb.Append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n")
-	sb.Append("  <meta charset=\"utf-8\">\n")
-	sb.Append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+	sb.Append(#"<!DOCTYPE html>\#n<html lang="en">\#n<head>\#n"#)
+	sb.Append(#"  <meta charset="utf-8">\#n"#)
+	sb.Append(#"  <meta name="viewport" content="width=device-width, initial-scale=1">\#n"#)
 	sb.Append("  <title>")
 	sb.Append(safeTitleHtml)
 	sb.Append("</title>\n")
 	if opts.cssUrl.Len() > 0 {
-		sb.Append("  <link rel=\"stylesheet\" href=\"")
+		sb.Append(#"  <link rel="stylesheet" href=""#)
 		sb.Append(EscapeHtml(opts.cssUrl))
 		sb.Append("\">\n")
 	}
@@ -155,14 +276,14 @@ pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError
 	sb.Append("</head>\n<body>\n")
 	sb.Append("  <div id=\"")
 	sb.Append(safeDomId)
-	sb.Append("\" data-title=\"")
+	sb.Append(#"" data-title=""#)
 	sb.Append(safeTitleHtml)
 	sb.Append("\"></div>\n")
 	sb.Append("  <script src=\"")
 	sb.Append(safeScriptAttr)
 	sb.Append("\"></script>\n")
 	sb.Append("  <script>\n")
-	sb.Append("    window.addEventListener(\"load\", function () {\n")
+	sb.Append(#"    window.addEventListener("load", function () {\#n"#)
 	sb.Append("      var uiTitle = \"")
 	sb.Append(safeTitleJs)
 	sb.Append("\";\n")

@@ -93,14 +93,14 @@ pub struct Parameter {
 	pub description: String = ""
 	pub required: Bool = false
 	pub deprecated: Bool = false
-	pub schema: ?json.JsonValue = .None
+	pub schema: ?json.Value = .None
 	pub schemaRef: String = ""
-	pub example: ?json.JsonValue = .None
+	pub example: ?json.Value = .None
 }
 
 def Parameter {
 	/// Creates a required path parameter with an inline JSON schema.
-	pub fun PathParam(name: String, description: String, schema: json.JsonValue) -> Parameter {
+	pub fun PathParam(name: String, description: String, schema: json.Value) -> Parameter {
 		Parameter{
 			name: name
 			location: .Path
@@ -111,7 +111,7 @@ def Parameter {
 	}
 
 	/// Creates a query parameter with an inline JSON schema.
-	pub fun QueryParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter {
+	pub fun QueryParam(name: String, description: String, required: Bool, schema: json.Value) -> Parameter {
 		Parameter{
 			name: name
 			location: .Query
@@ -122,7 +122,7 @@ def Parameter {
 	}
 
 	/// Creates a header parameter with an inline JSON schema.
-	pub fun HeaderParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter {
+	pub fun HeaderParam(name: String, description: String, required: Bool, schema: json.Value) -> Parameter {
 		Parameter{
 			name: name
 			location: .Header
@@ -133,7 +133,7 @@ def Parameter {
 	}
 
 	/// Creates a cookie parameter with an inline JSON schema.
-	pub fun CookieParam(name: String, description: String, required: Bool, schema: json.JsonValue) -> Parameter {
+	pub fun CookieParam(name: String, description: String, required: Bool, schema: json.Value) -> Parameter {
 		Parameter{
 			name: name
 			location: .Cookie
@@ -146,14 +146,14 @@ def Parameter {
 
 /// OpenAPI 3.1.0 `MediaType` object.
 pub struct MediaType {
-	pub schema: ?json.JsonValue = .None
+	pub schema: ?json.Value = .None
 	pub schemaRef: String = ""
-	pub example: ?json.JsonValue = .None
+	pub example: ?json.Value = .None
 }
 
 def MediaType {
 	/// Creates a media type with an inline JSON schema.
-	pub fun Json(schema: json.JsonValue) -> MediaType {
+	pub fun Json(schema: json.Value) -> MediaType {
 		MediaType{ schema: .Some(schema) }
 	}
 
@@ -172,7 +172,7 @@ pub struct RequestBody {
 
 def RequestBody {
 	/// Creates a JSON request body with an inline schema.
-	pub fun Json(description: String, required: Bool, schema: json.JsonValue) -> RequestBody {
+	pub fun Json(description: String, required: Bool, schema: json.Value) -> RequestBody {
 		let content: Map[String, MediaType] = [:]
 		content.Set("application/json", MediaType.Json(schema))
 		RequestBody{ description: description; required: required; content: content }
@@ -200,7 +200,7 @@ def Response {
 	}
 
 	/// Creates a JSON response with an inline schema.
-	pub fun Json(description: String, schema: json.JsonValue) -> Response {
+	pub fun Json(description: String, schema: json.Value) -> Response {
 		let content: Map[String, MediaType] = [:]
 		content.Set("application/json", MediaType.Json(schema))
 		Response{ description: description; content: content }
@@ -287,7 +287,7 @@ pub struct PathItem {
 
 /// OpenAPI 3.1.0 `Components` object.
 pub struct Components {
-	pub schemas: Map[String, json.JsonValue] = [:]
+	pub schemas: Map[String, json.Value] = [:]
 	pub securitySchemes: Map[String, SecurityScheme] = [:]
 }
 
@@ -315,8 +315,8 @@ pub struct SwaggerHtmlOptions {
 }
 
 /// Builds a JSON Schema `$ref` object pointing to `#/components/schemas/<name>`.
-pub fun SchemaRef(name: String) -> json.JsonValue {
-	let obj: Map[String, json.JsonValue] = [:]
-	obj.Set("$ref", json.JsonValue.Str("#/components/schemas/" + name))
-	json.JsonValue.Obj(obj)
+pub fun SchemaRef(name: String) -> json.Value {
+	let obj: Map[String, json.Value] = [:]
+	obj.Set("$ref", json.Value.Str("#/components/schemas/" + name))
+	json.Value.Obj(obj)
 }
