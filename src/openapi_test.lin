@@ -130,6 +130,7 @@ fun BuildLargeDoc(numPaths: I64, numSchemas: I64, reverse: Bool) -> OpenApiDoc {
 }
 
 // Layer 3 --race test placed FIRST in file (C19).
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestConcurrentBuildAndRenderRace(t: ^testing.Test) {
 	let workerCount: I64 = 4

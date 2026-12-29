@@ -314,6 +314,15 @@ pub struct SwaggerHtmlOptions {
 	pub limits: OpenApiLimits = OpenApiLimits.Default()
 }
 
+/// Options for rendering a self-contained Scalar API Reference HTML page.
+pub struct ScalarHtmlOptions {
+	pub specUrl: String
+	pub title: String
+	pub scriptUrl: String
+	pub domId: String = "scalar-api"
+	pub limits: OpenApiLimits = OpenApiLimits.Default()
+}
+
 /// Builds a JSON Schema `$ref` object pointing to `#/components/schemas/<name>`.
 pub fun SchemaRef(name: String) -> json.Value {
 	let obj: Map[String, json.Value] = [:]

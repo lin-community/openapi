@@ -167,6 +167,8 @@ fun SecuritySchemeToJson(s: SecurityScheme) -> json.Value {
 		}
 		.OAuth2 => {
 			obj.Set("type", json.Value.Str("oauth2"))
+			let flows: Map[String, json.Value] = [:]
+			obj.Set("flows", json.Value.Obj(flows))
 		}
 		.OpenIdConnect => {
 			obj.Set("type", json.Value.Str("openIdConnect"))

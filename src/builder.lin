@@ -144,6 +144,106 @@ fun ValidateSafeUrl(url: String, allowRelative: Bool, maxLen: I64, label: String
 	.Ok(.())
 }
 
+fun HasNulByte(s: String) -> Bool {
+	let n = s.Len()
+	var i: I64 = 0
+	for i < n {
+		if s.ByteAt(i) == 0u8 {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+fun ValidateLimits(limits: OpenApiLimits) -> Unit ! OpenApiError {
+	if limits.maxPaths < 0 || limits.maxSchemas < 0 || limits.maxOperationsPerPath < 0 ||
+			limits.maxParamsPerOperation < 0 || limits.maxJsonDepth < 1 || limits.maxUrlLen < 1 ||
+			limits.maxTitleLen < 1 || limits.maxTagCount < 0 || limits.maxServerCount < 0 ||
+			limits.maxSecuritySchemes < 0 {
+		return .Err(OpenApiError.New(.LimitExceeded, "OpenApiLimits contains invalid negative or zero bound"))
+	}
+	.Ok(.())
+}
+
+fun IsValidColonParamByte(b: U8) -> Bool {
+	(b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-'
+}
+
+/// Normalizes route path templates by converting colon-prefixed path parameter segments
+/// (e.g. `"/users/:id/posts/:postId"`) into OpenAPI 3.1 brace syntax (`"/users/{id}/posts/{postId}"`),
+/// while preserving custom-method suffixes not at segment start (e.g. `"/v1/items:export"`).
+pub fun NormalizePathTemplate(path: String) -> String ! OpenApiError {
+	if path.Len() == 0 || path.ByteAt(0) != b'/' {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must start with '/': " + path))
+	}
+	if HasControlByte(path) {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+	}
+	let n = path.Len()
+	let sb = StringBuilder.WithCapacity(n + 8)
+	var i: I64 = 0
+	var hasColonParam = false
+	for i < n {
+		let b = path.ByteAt(i)
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(OpenApiError.New(.InvalidSpec, "path contains invalid character: " + path))
+		}
+		if b == b'/' {
+			sb.AppendByte(b'/')
+			i += 1
+			if i < n && path.ByteAt(i) == b':' {
+				hasColonParam = true
+				let start = i + 1
+				var j = start
+				for j < n && path.ByteAt(j) != b'/' {
+					let pb = path.ByteAt(j)
+					if !IsValidColonParamByte(pb) {
+						return .Err(OpenApiError.New(.InvalidSpec, "malformed colon path parameter in template: " + path))
+					}
+					j += 1
+				}
+				if j == start {
+					return .Err(OpenApiError.New(.InvalidSpec, "empty colon path parameter ':' in template: " + path))
+				}
+				sb.AppendByte(b'{')
+				sb.Append(path.Slice(start, j))
+				sb.AppendByte(b'}')
+				i = j
+			}
+		} else {
+			sb.AppendByte(b)
+			i += 1
+		}
+	}
+	let normalized = if hasColonParam { sb.Build() } else { path }
+	_ = try ExtractPathParams(normalized)
+	.Ok(normalized)
+}
+
+fun PathTemplateSkeleton(path: String) -> String {
+	let n = path.Len()
+	let sb = StringBuilder.WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		let b = path.ByteAt(i)
+		if b == b'{' {
+			sb.Append("{}")
+			i += 1
+			for i < n && path.ByteAt(i) != b'}' {
+				i += 1
+			}
+			if i < n {
+				i += 1
+			}
+		} else {
+			sb.AppendByte(b)
+			i += 1
+		}
+	}
+	sb.Build()
+}
+
 fun NormalizeHttpMethod(method: String) -> String ! OpenApiError {
 	let m = AsciiLower(TrimAsciiSpace(method))
 	if m == "get" || m == "put" || m == "post" || m == "delete" || m == "options" ||
@@ -245,10 +345,19 @@ fun ValidateJsonValue(
 				if k == "$ref" {
 					match val {
 						.Str(refStr) => {
+							if refStr.Len() == 0 || HasControlByte(refStr) {
+								return .Err(OpenApiError.New(.InvalidSpec, "invalid empty or control-byte $ref"))
+							}
+							let lowerRef = AsciiLower(TrimAsciiSpace(refStr))
+							if lowerRef.StartsWith("javascript:") ||
+									lowerRef.StartsWith("data:") ||
+									lowerRef.StartsWith("vbscript:") || lowerRef.StartsWith("file:") {
+								return .Err(OpenApiError.New(.InvalidSpec, "disallowed scheme in $ref: " + refStr))
+							}
 							let prefix = "#/components/schemas/"
 							if refStr.StartsWith(prefix) {
 								let refName = refStr.Slice(prefix.Len(), refStr.Len())
-								if !schemas.Has(refName) {
+								if !IsValidComponentKey(refName) || !schemas.Has(refName) {
 									return .Err(OpenApiError.New(.InvalidSpec, "dangling schema $ref: " + refStr))
 								}
 							}
@@ -407,10 +516,12 @@ def OpenApiDoc {
 		.Ok(.())
 	}
 
-	/// Registers an operation under `(method, path)` with method/path/limit/duplicate checks.
+	/// Registers an operation under `(method, path)` with path-parameter normalization
+	/// (`:id -> {id}`), method/path/limit/duplicate checks, and OpenAPI 3.1 template conflict detection.
 	pub fun AddOperation(var self, method: String, path: String, op: Operation) -> Unit ! OpenApiError {
+		try ValidateLimits(self.limits)
 		let normMethod = try NormalizeHttpMethod(method)
-		_ = try ExtractPathParams(path)
+		let normPath = try NormalizePathTemplate(path)
 		if op.parameters.Len() > self.limits.maxParamsPerOperation {
 			return .Err(OpenApiError.New(.LimitExceeded, "operation parameter count exceeds maxParamsPerOperation"))
 		}
@@ -422,9 +533,18 @@ def OpenApiDoc {
 				return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operationId: " + op.operationId))
 			}
 		}
-		let item = match self.paths.Get(path) {
+		let item = match self.paths.Get(normPath) {
 			.Some(existing) => existing
 			.None => {
+				let newSkel = PathTemplateSkeleton(normPath)
+				for existingPath, _ in self.paths {
+					if PathTemplateSkeleton(existingPath) == newSkel {
+						return .Err(OpenApiError.New(
+							.DuplicateOperation,
+							"conflicting templated path '" + normPath + "' collides with '" + existingPath + "'",
+						))
+					}
+				}
 				if self.paths.Len() >= self.limits.maxPaths {
 					return .Err(OpenApiError.New(.LimitExceeded, "path count exceeds maxPaths"))
 				}
@@ -432,13 +552,13 @@ def OpenApiDoc {
 			}
 		}
 		if item.operations.Has(normMethod) {
-			return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operation: " + normMethod + " " + path))
+			return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operation: " + normMethod + " " + normPath))
 		}
 		if item.operations.Len() >= self.limits.maxOperationsPerPath {
 			return .Err(OpenApiError.New(.LimitExceeded, "operations per path exceeds maxOperationsPerPath"))
 		}
 		item.operations.Set(normMethod, op)
-		self.paths.Set(path, item)
+		self.paths.Set(normPath, item)
 		if op.operationId.Len() > 0 {
 			self.opIds.Set(op.operationId, true)
 		}
@@ -448,6 +568,7 @@ def OpenApiDoc {
 	/// Validates the entire OpenAPI 3.1.0 document, including limits, path parameters,
 	/// duplicate operation IDs, `$ref` targets, security schemes, and JSON nesting depth.
 	pub fun Validate(self) -> Unit ! OpenApiError {
+		try ValidateLimits(self.limits)
 		if self.openapi != "3.1.0" {
 			return .Err(OpenApiError.New(.InvalidSpec, "openapi version must be '3.1.0'"))
 		}
@@ -460,11 +581,17 @@ def OpenApiDoc {
 		if self.info.version.Len() == 0 || HasControlByte(self.info.version) {
 			return .Err(OpenApiError.New(.InvalidSpec, "info.version must be non-empty without control characters"))
 		}
+		if HasNulByte(self.info.summary) || HasNulByte(self.info.description) {
+			return .Err(OpenApiError.New(.InvalidSpec, "info summary/description must not contain NUL bytes"))
+		}
 		if self.info.termsOfService.Len() > 0 {
 			try ValidateSafeUrl(self.info.termsOfService, false, self.limits.maxUrlLen, "info.termsOfService")
 		}
 		match self.info.contact {
 			.Some(c) => {
+				if HasControlByte(c.name) || HasControlByte(c.email) {
+					return .Err(OpenApiError.New(.InvalidSpec, "info.contact fields must not contain control characters"))
+				}
 				if c.url.Len() > 0 {
 					try ValidateSafeUrl(c.url, false, self.limits.maxUrlLen, "info.contact.url")
 				}
@@ -473,6 +600,9 @@ def OpenApiDoc {
 		}
 		match self.info.license {
 			.Some(l) => {
+				if HasControlByte(l.name) || HasControlByte(l.identifier) {
+					return .Err(OpenApiError.New(.InvalidSpec, "info.license fields must not contain control characters"))
+				}
 				if l.url.Len() > 0 {
 					try ValidateSafeUrl(l.url, false, self.limits.maxUrlLen, "info.license.url")
 				}
@@ -490,6 +620,14 @@ def OpenApiDoc {
 		if self.tags.Len() > self.limits.maxTagCount {
 			return .Err(OpenApiError.New(.LimitExceeded, "tag count exceeds maxTagCount"))
 		}
+		i = 0
+		for i < self.tags.Len() {
+			let tag = self.tags[i]
+			if tag.name.Len() == 0 || HasControlByte(tag.name) {
+				return .Err(OpenApiError.New(.InvalidSpec, "tag name must be non-empty without control characters"))
+			}
+			i += 1
+		}
 		if self.components.schemas.Len() > self.limits.maxSchemas {
 			return .Err(OpenApiError.New(.LimitExceeded, "schema count exceeds maxSchemas"))
 		}
@@ -505,6 +643,9 @@ def OpenApiDoc {
 		for schName, scheme in self.components.securitySchemes {
 			if !IsValidComponentKey(schName) {
 				return .Err(OpenApiError.New(.InvalidSpec, "invalid security scheme name: " + schName))
+			}
+			if scheme.kind == .ApiKey && (scheme.apiKeyName.Len() == 0 || HasControlByte(scheme.apiKeyName)) {
+				return .Err(OpenApiError.New(.InvalidSpec, "apiKey security scheme requires a valid apiKeyName"))
 			}
 			if scheme.kind == .OpenIdConnect {
 				try ValidateSafeUrl(scheme.openIdConnectUrl, false, self.limits.maxUrlLen, "openIdConnectUrl")
@@ -522,8 +663,21 @@ def OpenApiDoc {
 			return .Err(OpenApiError.New(.LimitExceeded, "path count exceeds maxPaths"))
 		}
 		let seenOpIds: Map[String, Bool] = [:]
+		let seenSkeletons: Map[String, String] = [:]
 		for path, item in self.paths {
 			let pathParams = try ExtractPathParams(path)
+			let skel = PathTemplateSkeleton(path)
+			match seenSkeletons.Get(skel) {
+				.Some(otherPath) => {
+					if otherPath != path {
+						return .Err(OpenApiError.New(
+							.DuplicateOperation,
+							"conflicting templated path '" + path + "' collides with '" + otherPath + "'",
+						))
+					}
+				}
+				.None => seenSkeletons.Set(skel, path)
+			}
 			if item.operations.Len() > self.limits.maxOperationsPerPath {
 				return .Err(OpenApiError.New(.LimitExceeded, "operations per path exceeds maxOperationsPerPath"))
 			}
@@ -547,9 +701,37 @@ def OpenApiDoc {
 				if op.parameters.Len() > self.limits.maxParamsPerOperation {
 					return .Err(OpenApiError.New(.LimitExceeded, "operation parameter count exceeds maxParamsPerOperation"))
 				}
+				let seenParams: Map[String, Bool] = [:]
 				var pi: I64 = 0
 				for pi < op.parameters.Len() {
-					try ValidateParameter(op.parameters[pi], self.limits.maxJsonDepth, self.components.schemas)
+					let p = op.parameters[pi]
+					try ValidateParameter(p, self.limits.maxJsonDepth, self.components.schemas)
+					let pKey = p.location.AsWire() + ":" + p.name
+					if seenParams.Has(pKey) {
+						return .Err(OpenApiError.New(
+							.InvalidSpec,
+							"duplicate parameter '" + p.name + "' in " + p.location.AsWire() +
+								" on " + method + " " + path,
+						))
+					}
+					seenParams.Set(pKey, true)
+					if p.location == .Path {
+						var inTemplate = false
+						var tk: I64 = 0
+						for tk < pathParams.Len() {
+							if pathParams[tk] == p.name {
+								inTemplate = true
+								break
+							}
+							tk += 1
+						}
+						if !inTemplate {
+							return .Err(OpenApiError.New(
+								.InvalidSpec,
+								"undeclared path parameter '" + p.name + "' not present in template " + path,
+							))
+						}
+					}
 					pi += 1
 				}
 				pi = 0
@@ -581,7 +763,10 @@ def OpenApiDoc {
 					}
 					.None => .()
 				}
-				for _, resp in op.responses {
+				for statusCode, resp in op.responses {
+					if statusCode.Len() == 0 || HasControlByte(statusCode) {
+						return .Err(OpenApiError.New(.InvalidSpec, "invalid response status code on " + method + " " + path))
+					}
 					for _, hParam in resp.headers {
 						try ValidateParameter(hParam, self.limits.maxJsonDepth, self.components.schemas)
 					}

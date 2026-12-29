@@ -301,3 +301,231 @@ pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError
 	sb.Append("</body>\n</html>\n")
 	.Ok(sb.Build())
 }
+
+/// Validates and renders a Scalar API Reference HTML page loading `specUrl` via `scriptUrl`.
+/// Rejects dangerous schemes (`javascript:`, `data:`, `vbscript:`, `file:`), control characters,
+/// and oversized URLs or titles, escaping `title` and `specUrl` for both HTML and JS contexts.
+pub fun RenderScalarHtml(specUrl: String, title: String, scriptUrl: String) -> String ! OpenApiError {
+	RenderScalarHtmlWith(ScalarHtmlOptions{ specUrl: specUrl; title: title; scriptUrl: scriptUrl })
+}
+
+/// Renders a Scalar API Reference HTML page using explicit `ScalarHtmlOptions`.
+pub fun RenderScalarHtmlWith(opts: ScalarHtmlOptions) -> String ! OpenApiError {
+	try ValidateLimits(opts.limits)
+	try ValidateSafeUrl(opts.specUrl, true, opts.limits.maxUrlLen, "specUrl")
+	try ValidateSafeUrl(opts.scriptUrl, true, opts.limits.maxUrlLen, "scriptUrl")
+	if opts.title.Len() == 0 {
+		return .Err(OpenApiError.New(.InvalidSpec, "Scalar page title must not be empty"))
+	}
+	if opts.title.Len() > opts.limits.maxTitleLen {
+		return .Err(OpenApiError.New(.LimitExceeded, "Scalar page title exceeds maxTitleLen"))
+	}
+	if HasControlByte(opts.title) {
+		return .Err(OpenApiError.New(.InvalidSpec, "Scalar page title must not contain control characters"))
+	}
+	try ValidateDomId(opts.domId)
+
+	let safeTitleHtml = EscapeHtml(opts.title)
+	let safeTitleJs = EscapeJsString(safeTitleHtml)
+	let safeSpecAttr = EscapeHtml(opts.specUrl)
+	let safeScriptAttr = EscapeHtml(opts.scriptUrl)
+	let safeDomId = opts.domId
+
+	let sb = StringBuilder.WithCapacity(512 + opts.specUrl.Len() + opts.scriptUrl.Len() + opts.title.Len())
+	sb.Append(#"<!DOCTYPE html>\#n<html lang="en">\#n<head>\#n"#)
+	sb.Append(#"  <meta charset="utf-8">\#n"#)
+	sb.Append(#"  <meta name="viewport" content="width=device-width, initial-scale=1">\#n"#)
+	sb.Append("  <title>")
+	sb.Append(safeTitleHtml)
+	sb.Append("</title>\n</head>\n<body>\n")
+	sb.Append("  <script id=\"")
+	sb.Append(safeDomId)
+	sb.Append(#"" data-url=""#)
+	sb.Append(safeSpecAttr)
+	sb.Append(#"" data-title=""#)
+	sb.Append(safeTitleHtml)
+	sb.Append("\"></script>\n")
+	sb.Append("  <script src=\"")
+	sb.Append(safeScriptAttr)
+	sb.Append("\"></script>\n")
+	sb.Append("  <script>\n")
+	sb.Append("    document.title = \"")
+	sb.Append(safeTitleJs)
+	sb.Append("\";\n")
+	sb.Append("  </script>\n")
+	sb.Append("</body>\n</html>\n")
+	.Ok(sb.Build())
+}
+
+fun SortStringsAsc(items: List[String]) -> List[String] {
+	let n = items.Len()
+	let out = List[String].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(items[i])
+		i += 1
+	}
+	// Insertion sort (deterministic, zero extra deps).
+	i = 1
+	for i < n {
+		let key = out[i]
+		var j = i - 1
+		for j >= 0 && out[j] > key {
+			out.Set(j + 1, out[j])
+			j -= 1
+		}
+		out.Set(j + 1, key)
+		i += 1
+	}
+	out
+}
+
+/// Validates and renders a zero-CDN, script-free, XSS-safe standalone HTML documentation page
+/// directly from an `OpenApiDoc`. Every user-controlled text field (title, summary, description,
+/// servers, tags, paths, parameters, and responses) is strictly HTML-escaped.
+pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
+	try doc.Validate()
+	let safeTitle = EscapeHtml(doc.info.title)
+	let safeVersion = EscapeHtml(doc.info.version)
+	let sb = StringBuilder.WithCapacity(1024)
+	sb.Append(#"<!DOCTYPE html>\#n<html lang="en">\#n<head>\#n"#)
+	sb.Append(#"  <meta charset="utf-8">\#n"#)
+	sb.Append(#"  <meta name="viewport" content="width=device-width, initial-scale=1">\#n"#)
+	sb.Append("  <title>")
+	sb.Append(safeTitle)
+	sb.Append("</title>\n  <style>\n")
+	sb.Append("    body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#F8FAFC;color:#0F172A;margin:0;padding:24px;line-height:1.5}\n")
+	sb.Append("    main{max-width:960px;margin:0 auto}\n")
+	sb.Append("    .card{background:#FFF;border:1px solid #E2E8F0;border-radius:10px;padding:16px 20px;margin:12px 0}\n")
+	sb.Append("    .badge{display:inline-block;padding:2px 8px;border-radius:6px;background:#0EA5E9;color:#FFF;font-family:ui-monospace,monospace;font-size:12px;font-weight:600;text-transform:uppercase;margin-right:8px}\n")
+	sb.Append("    code{font-family:ui-monospace,monospace}\n")
+	sb.Append("  </style>\n</head>\n<body>\n<main>\n")
+	sb.Append(#"  <header class="card">\#n    <h1>"#)
+	sb.Append(safeTitle)
+	sb.Append(" <small>")
+	sb.Append(safeVersion)
+	sb.Append("</small></h1>\n")
+	if doc.info.summary.Len() > 0 {
+		sb.Append(#"    <p class="summary">"#)
+		sb.Append(EscapeHtml(doc.info.summary))
+		sb.Append("</p>\n")
+	}
+	if doc.info.description.Len() > 0 {
+		sb.Append(#"    <p class="description">"#)
+		sb.Append(EscapeHtml(doc.info.description))
+		sb.Append("</p>\n")
+	}
+	sb.Append("  </header>\n")
+	if doc.servers.Len() > 0 {
+		sb.Append(#"  <section class="card"><h2>Servers</h2><ul>\#n"#)
+		var si: I64 = 0
+		for si < doc.servers.Len() {
+			sb.Append("    <li><code>")
+			sb.Append(EscapeHtml(doc.servers[si].url))
+			sb.Append("</code>")
+			if doc.servers[si].description.Len() > 0 {
+				sb.Append(" &mdash; ")
+				sb.Append(EscapeHtml(doc.servers[si].description))
+			}
+			sb.Append("</li>\n")
+			si += 1
+		}
+		sb.Append("  </ul></section>\n")
+	}
+	let pathKeys: List[String] = []
+	for p, _ in doc.paths {
+		pathKeys.Push(p)
+	}
+	let sortedPaths = SortStringsAsc(pathKeys)
+	var pi: I64 = 0
+	for pi < sortedPaths.Len() {
+		let p = sortedPaths[pi]
+		match doc.paths.Get(p) {
+			.Some(item) => {
+				let methodKeys: List[String] = []
+				for m, _ in item.operations {
+					methodKeys.Push(m)
+				}
+				let sortedMethods = SortStringsAsc(methodKeys)
+				var mi: I64 = 0
+				for mi < sortedMethods.Len() {
+					let m = sortedMethods[mi]
+					match item.operations.Get(m) {
+						.Some(op) => {
+							sb.Append(#"  <section class="card">\#n"#)
+							sb.Append(#"    <div><span class="badge">"#)
+							sb.Append(EscapeHtml(m))
+							sb.Append("</span><code>")
+							sb.Append(EscapeHtml(p))
+							sb.Append("</code></div>\n")
+							if op.summary.Len() > 0 {
+								sb.Append("    <p>")
+								sb.Append(EscapeHtml(op.summary))
+								sb.Append("</p>\n")
+							}
+							if op.description.Len() > 0 {
+								sb.Append("    <p>")
+								sb.Append(EscapeHtml(op.description))
+								sb.Append("</p>\n")
+							}
+							if op.parameters.Len() > 0 {
+								sb.Append("    <ul>\n")
+								var qi: I64 = 0
+								for qi < op.parameters.Len() {
+									let param = op.parameters[qi]
+									sb.Append("      <li><code>")
+									sb.Append(EscapeHtml(param.name))
+									sb.Append("</code> (")
+									sb.Append(EscapeHtml(param.location.AsWire()))
+									sb.Append(")")
+									if param.description.Len() > 0 {
+										sb.Append(": ")
+										sb.Append(EscapeHtml(param.description))
+									}
+									sb.Append("</li>\n")
+									qi += 1
+								}
+								sb.Append("    </ul>\n")
+							}
+							let codeKeys: List[String] = []
+							for code, _ in op.responses {
+								codeKeys.Push(code)
+							}
+							let sortedCodes = SortStringsAsc(codeKeys)
+							sb.Append("    <ul>\n")
+							var ri: I64 = 0
+							for ri < sortedCodes.Len() {
+								let code = sortedCodes[ri]
+								match op.responses.Get(code) {
+									.Some(resp) => {
+										sb.Append("      <li><code>")
+										sb.Append(EscapeHtml(code))
+										sb.Append("</code>: ")
+										sb.Append(EscapeHtml(resp.description))
+										sb.Append("</li>\n")
+									}
+									.None => .()
+								}
+								ri += 1
+							}
+							sb.Append("    </ul>\n  </section>\n")
+						}
+						.None => .()
+					}
+					mi += 1
+				}
+			}
+			.None => .()
+		}
+		pi += 1
+	}
+	sb.Append("</main>\n</body>\n</html>\n")
+	.Ok(sb.Build())
+}
+
+def OpenApiDoc {
+	/// Renders a zero-CDN, script-free, XSS-safe standalone HTML documentation page for this spec.
+	pub fun RenderDocsHtml(self) -> String ! OpenApiError {
+		RenderZeroCdnDocsHtml(self)
+	}
+}
