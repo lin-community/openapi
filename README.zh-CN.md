@@ -10,7 +10,7 @@
 
 ```toml
 [dependencies]
-"lin-community/openapi" = "0.1.2"
+"lin-community/openapi" = "0.1.4"
 ```
 
 ## 特性
@@ -23,8 +23,8 @@
   - 拒绝重复 `(method, path)` 与重复 `operationId`（`DuplicateOperation`）。
   - 校验组件名称（`^[a-zA-Z0-9._-]+$`）、悬空 `#/components/schemas/<name>` `$ref` 与未知安全方案引用。
   - 拒绝非有限浮点数（`NaN`/`Inf`）并精确夹逼 JSON 嵌套深度（`maxJsonDepth`）。
-- **确定性 JSON 输出（`ToJson` / `ToJsonPretty`）**：校验后经 `std.json`（`TryStringifyWith` / `StringifyConfig`）按键字典序输出，与插入顺序无关。`0.1.2` 已迁移至 `std.json.{Value, ParseConfig, StringifyConfig}`，并在校验阶段消除按路径/按操作的 `Map` 分配。
-- **防 XSS Swagger UI HTML（`RenderSwaggerHtml` / `RenderSwaggerHtmlWith`）**：
+- **确定性直写流式 JSON 输出（`ToJson` / `ToJsonPretty` / `ToJsonInto` / `ToJsonPrettyInto`）**：校验后直接按字典序流式写入 `StringBuilder`，无需构造中间 `json.Value` 树（与 `ToJsonValue().TryStringifyWith(sortKeys: true)` 逐字节完全一致）；并通过 O(1) 路径模板骨架冲突检测消除 `AddOperation` 的二次方扫描。
+- **防 XSS HTML 渲染器（`RenderSwaggerHtml`、`RenderScalarHtml`、`RenderZeroCdnDocsHtml` 及零分配 `*Into` 变体）**：
   - 强拒 `javascript:`、`data:`、`vbscript:`、`file:` 等危险协议、协议相对 URL（`//...`）、反斜杠及控制字节（`\0`、`\r`、`\n`）。
   - 支持离线内网自托管 `scriptUrl` 与可选 `cssUrl`。
   - 内置 Lin 蓝青极简 `<style>` 覆盖（`#0EA5E9` → `#06B6D4` 主色、`#F8FAFC`/`#FFFFFF` 表面色、`#E2E8F0` 边框、`#0F172A`/`#64748B` 文本色、`10px`/`6px` 圆角、隐藏默认土绿顶栏、清晰等宽 HTTP 方法徽章，且不含任何外部品牌 Logo）。
@@ -85,11 +85,12 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 - `AddOperation(method, path, op) ! OpenApiError`
 - `Validate() ! OpenApiError`
 - `ToJsonValue() -> json.Value ! OpenApiError`
-- `ToJson() -> String ! OpenApiError`
-- `ToJsonPretty(indent) -> String ! OpenApiError`
-- `RenderSwaggerHtml(specUrl, title, scriptUrl) -> String ! OpenApiError`
-- `RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError`
-- `EscapeHtml(s)` / `EscapeJsString(s)` / `SchemaRef(name)`
+- `ToJson() -> String ! OpenApiError` / `ToJsonInto(sb: StringBuilder) -> Unit ! OpenApiError`
+- `ToJsonPretty(indent) -> String ! OpenApiError` / `ToJsonPrettyInto(indent, sb: StringBuilder) -> Unit ! OpenApiError`
+- `RenderSwaggerHtml(specUrl, title, scriptUrl)` / `RenderSwaggerHtmlWith(opts)` / `RenderSwaggerHtmlInto(opts, sb)`
+- `RenderScalarHtml(specUrl, title, scriptUrl)` / `RenderScalarHtmlWith(opts)` / `RenderScalarHtmlInto(opts, sb)`
+- `RenderZeroCdnDocsHtml(doc)` / `RenderZeroCdnDocsHtmlInto(doc, sb)` / `doc.RenderDocsHtml()`
+- `EscapeHtml(s)` / `EscapeHtmlInto(s, sb)` / `EscapeJsString(s)` / `EscapeJsStringInto(s, sb)` / `SchemaRef(name)` / `NormalizePathTemplate(path)`
 
 ## 安全说明
 
@@ -100,14 +101,16 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 
 ## 性能基准（Performance Baselines）
 
-历史基线测于 **Lin `0.20.2`**（`aarch64-macos`），命令 `lin bench . --samples 5 --time 300ms`（早于 `0.1.2` 的 `std.json` 迁移与校验阶段分配削减）：
+测于官方 **Lin `0.22.0-rc.1`**（`aarch64-macos`，`lin bench --opt speed --samples 5 --time 200ms`）：
 
-| 基准项 | Median | +/- | Mean | B/op | allocs/op |
+| 基准项 | `0.1.3` 中位数 | `0.1.4` 中位数 | 加速比 | `0.1.4` B/op | `0.1.4` allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `BenchBuild100Paths` | 4.3 ms | 59.0% | 5.2 ms | 398.8 KB | 2874 |
-| `BenchSerializeJson`（50 路径，含完整校验与排序输出） | 7.0 ms | 10.2% | 7.1 ms | 548.6 KB | 3796 |
-| `BenchRenderHtml` | 18.9 us | 51.8% | 23.8 us | 1.1 KB | 8 |
-| `BenchValidateDoc`（100 路径） | 3.0 ms | 27.4% | 3.0 ms | 98.0 KB | 1016 |
+| `BenchBuild100Paths` | 1.4 ms (483.8 KB / 7,174a) | 274.1 us | **5.11×** | 325.4 KB | 1,982 |
+| `BenchSerializeJson`（50 路径，含校验与排序输出） | 884.0 us (527.5 KB / 3,750a) | 219.2 us | **4.03×** | 59.1 KB | 88 |
+| `BenchSerializeJsonInto`（50 路径，复用 `StringBuilder`） | — | 216.1 us | **4.09×** | 10.0 KB | 86 |
+| `BenchRenderHtml` | 2.0 us (8.2 KB / 4a) | 1.9 us | **1.05×** | 4.5 KB | 2 |
+| `BenchRenderHtmlInto`（复用 `StringBuilder`） | — | 900.7 ns | **2.22×** | 0 B | 0 |
+| `BenchValidateDoc`（100 路径） | 252.8 us (68.6 KB / 928a) | 175.9 us | **1.44×** | 15.6 KB | 129 |
 
 ## 已知限制（Known Limitations）
 

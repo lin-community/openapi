@@ -10,7 +10,7 @@ Requires **Lin `>=0.22.0`** (`github.com/linlang-dev/lin`).
 
 ```toml
 [dependencies]
-"lin-community/openapi" = "0.1.2"
+"lin-community/openapi" = "0.1.4"
 ```
 
 ## Features
@@ -23,8 +23,8 @@ Requires **Lin `>=0.22.0`** (`github.com/linlang-dev/lin`).
   - Duplicate `(method, path)` and duplicate `operationId` rejection (`DuplicateOperation`).
   - Component key validation (`^[a-zA-Z0-9._-]+$`), dangling `#/components/schemas/<name>` `$ref` checks, and unknown security scheme checks.
   - Finite-number and exact JSON nesting depth enforcement (`maxJsonDepth`).
-- **Deterministic JSON output (`ToJson` / `ToJsonPretty`)**: validated and serialized with `std.json` (`TryStringifyWith` / `StringifyConfig`) using sorted keys at every nesting level. In `0.1.2`, migrated to `std.json.{Value, ParseConfig, StringifyConfig}` and skipped per-path/per-operation `Map` allocations during validation.
-- **XSS-safe Swagger UI HTML (`RenderSwaggerHtml` / `RenderSwaggerHtmlWith`)**:
+- **Deterministic direct-streaming JSON output (`ToJson` / `ToJsonPretty` / `ToJsonInto` / `ToJsonPrettyInto`)**: validated and streamed directly in sorted key order at every nesting level without building an intermediate `json.Value` DOM (byte-for-byte identical to `ToJsonValue().TryStringifyWith(sortKeys: true)`). O(1) path-template skeleton collision tracking eliminates quadratic `AddOperation` scans.
+- **XSS-safe HTML renderers (`RenderSwaggerHtml`, `RenderScalarHtml`, `RenderZeroCdnDocsHtml`, plus zero-alloc `*Into` variants)**:
   - Rejects dangerous URL schemes (`javascript:`, `data:`, `vbscript:`, `file:`), protocol-relative URLs (`//...`), backslashes, and control bytes (`\0`, `\r`, `\n`).
   - Supports offline/intranet self-hosted `scriptUrl` and optional `cssUrl`.
   - Includes inline Lin cyan editorial `<style>` overrides (`#0EA5E9` → `#06B6D4` accent, `#F8FAFC`/`#FFFFFF` surfaces, `#E2E8F0` borders, `#0F172A`/`#64748B` text, `10px`/`6px` radii, hidden default green topbar, crisp monospace HTTP method badges, and zero external brand logos).
@@ -85,11 +85,12 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 - `AddOperation(method, path, op) ! OpenApiError`
 - `Validate() ! OpenApiError`
 - `ToJsonValue() -> json.Value ! OpenApiError`
-- `ToJson() -> String ! OpenApiError`
-- `ToJsonPretty(indent) -> String ! OpenApiError`
-- `RenderSwaggerHtml(specUrl, title, scriptUrl) -> String ! OpenApiError`
-- `RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError`
-- `EscapeHtml(s)` / `EscapeJsString(s)` / `SchemaRef(name)`
+- `ToJson() -> String ! OpenApiError` / `ToJsonInto(sb: StringBuilder) -> Unit ! OpenApiError`
+- `ToJsonPretty(indent) -> String ! OpenApiError` / `ToJsonPrettyInto(indent, sb: StringBuilder) -> Unit ! OpenApiError`
+- `RenderSwaggerHtml(specUrl, title, scriptUrl)` / `RenderSwaggerHtmlWith(opts)` / `RenderSwaggerHtmlInto(opts, sb)`
+- `RenderScalarHtml(specUrl, title, scriptUrl)` / `RenderScalarHtmlWith(opts)` / `RenderScalarHtmlInto(opts, sb)`
+- `RenderZeroCdnDocsHtml(doc)` / `RenderZeroCdnDocsHtmlInto(doc, sb)` / `doc.RenderDocsHtml()`
+- `EscapeHtml(s)` / `EscapeHtmlInto(s, sb)` / `EscapeJsString(s)` / `EscapeJsStringInto(s, sb)` / `SchemaRef(name)` / `NormalizePathTemplate(path)`
 
 ## Security Notes
 
@@ -100,14 +101,16 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 
 ## Performance Baselines
 
-Historical baseline measured with `lin bench . --samples 5 --time 300ms` on **Lin `0.20.2`** (`aarch64-macos`), prior to `0.1.2` `std.json` migration and validation allocation reductions:
+Measured with the official `Lin 0.22.0-rc.1` toolchain (`--opt speed`, `lin bench --opt speed --samples 5 --time 200ms`) on `aarch64-macos`:
 
-| Benchmark | Median | +/- | Mean | B/op | allocs/op |
+| Benchmark | `0.1.3` Median | `0.1.4` Median | Speedup | `0.1.4` B/op | `0.1.4` allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `BenchBuild100Paths` | 4.3 ms | 59.0% | 5.2 ms | 398.8 KB | 2874 |
-| `BenchSerializeJson` (50 paths, validates + sorted JSON) | 7.0 ms | 10.2% | 7.1 ms | 548.6 KB | 3796 |
-| `BenchRenderHtml` | 18.9 us | 51.8% | 23.8 us | 1.1 KB | 8 |
-| `BenchValidateDoc` (100 paths) | 3.0 ms | 27.4% | 3.0 ms | 98.0 KB | 1016 |
+| `BenchBuild100Paths` | 1.4 ms (483.8 KB / 7,174a) | 274.1 us | **5.11×** | 325.4 KB | 1,982 |
+| `BenchSerializeJson` (50 paths, validate + sorted JSON) | 884.0 us (527.5 KB / 3,750a) | 219.2 us | **4.03×** | 59.1 KB | 88 |
+| `BenchSerializeJsonInto` (50 paths, reusable `StringBuilder`) | — | 216.1 us | **4.09×** | 10.0 KB | 86 |
+| `BenchRenderHtml` | 2.0 us (8.2 KB / 4a) | 1.9 us | **1.05×** | 4.5 KB | 2 |
+| `BenchRenderHtmlInto` (reusable `StringBuilder`) | — | 900.7 ns | **2.22×** | 0 B | 0 |
+| `BenchValidateDoc` (100 paths) | 252.8 us (68.6 KB / 928a) | 175.9 us | **1.44×** | 15.6 KB | 129 |
 
 ## Known Limitations
 

@@ -302,6 +302,7 @@ pub struct OpenApiDoc {
 	pub security: List[SecurityRequirement] = []
 	pub limits: OpenApiLimits = OpenApiLimits.Default()
 	opIds: Map[String, Bool] = [:]
+	pathSkeletons: Map[String, String] = [:]
 }
 
 /// Options for rendering a self-contained Swagger UI HTML page.

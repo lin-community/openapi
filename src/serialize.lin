@@ -1,6 +1,1135 @@
-//! Deterministic OpenAPI 3.1.0 JSON serialization.
+//! Deterministic OpenAPI 3.1.0 JSON serialization (direct key-sorted streaming + `json.Value` conversion).
 
+import core.math
 import std.json
+
+fun SortStringsInPlace(xs: List[String]) {
+	let n = xs.Len()
+	if n <= 1 {
+		return
+	}
+	var gap: I64 = 1
+	for gap < n / 3 {
+		gap = gap * 3 + 1
+	}
+	for gap >= 1 {
+		var i = gap
+		for i < n {
+			let cur = xs[i]
+			var j = i
+			for j >= gap && xs[j - gap] > cur {
+				xs.Set(j, xs[j - gap])
+				j -= gap
+			}
+			xs.Set(j, cur)
+			i += 1
+		}
+		gap = gap / 3
+	}
+}
+
+@Inline
+fun WriteJsonIndent(sb: StringBuilder, depth: I64, indent: I64) {
+	if indent <= 0 {
+		return
+	}
+	let spaces = depth * indent
+	var i: I64 = 0
+	for i < spaces {
+		sb.AppendByte(b' ')
+		i += 1
+	}
+}
+
+/// Appends RFC 8259 JSON-escaped string contents (without enclosing quotes), bulk-copying clean runs.
+fun WriteJsonEscapedContents(sb: StringBuilder, s: String) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b == b'"' || b == b'\\' || b < 0x20u8 {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if b == 0x08u8 {
+				sb.Append("\\b")
+			} else if b == 0x0Cu8 {
+				sb.Append("\\f")
+			} else {
+				let hex = "0123456789abcdef"
+				let hi = ((b as I64) >> 4) & 15
+				let lo = (b as I64) & 15
+				sb.Append("\\u00")
+				sb.AppendByte(hex.ByteAt(hi))
+				sb.AppendByte(hex.ByteAt(lo))
+			}
+			chunkStart = i + 1
+		}
+		i += 1
+	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+}
+
+@Inline
+fun WriteJsonString(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	WriteJsonEscapedContents(sb, s)
+	sb.AppendByte(b'"')
+}
+
+@Inline
+fun WriteKeyPrefix(sb: StringBuilder, first: Bool, depth: I64, indent: I64, key: String) {
+	if !first {
+		sb.AppendByte(b',')
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	WriteJsonString(sb, key)
+	if indent > 0 {
+		sb.Append(": ")
+	} else {
+		sb.AppendByte(b':')
+	}
+}
+
+@Inline
+fun WriteLiteralKeyPrefix(sb: StringBuilder, first: Bool, depth: I64, indent: I64, key: String) {
+	if !first {
+		sb.AppendByte(b',')
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+		sb.AppendByte(b'"')
+		sb.Append(key)
+		sb.Append("\": ")
+	} else {
+		sb.AppendByte(b'"')
+		sb.Append(key)
+		sb.Append("\":")
+	}
+}
+
+@Inline
+fun WriteSchemaRefDirect(sb: StringBuilder, name: String, depth: I64, indent: I64) {
+	if indent > 0 {
+		sb.Append("{\n")
+		WriteJsonIndent(sb, depth + 1, indent)
+		sb.Append(##""$ref": "#/components/schemas/"##)
+		WriteJsonEscapedContents(sb, name)
+		sb.Append("\"\n")
+		WriteJsonIndent(sb, depth, indent)
+		sb.AppendByte(b'}')
+	} else {
+		sb.Append(##"{"$ref":"#/components/schemas/"##)
+		WriteJsonEscapedContents(sb, name)
+		sb.Append("\"}")
+	}
+}
+
+fun WriteJsonValueSorted(
+	sb: StringBuilder,
+	v: json.Value,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	match v {
+		.Null => sb.Append("null")
+		.Bool(b) => sb.Append(if b { "true" } else { "false" })
+		.Int(n) => sb.AppendI64(n)
+		.Float(f) => {
+			if !math.IsFinite(f) {
+				return .Err(OpenApiError.New(.InvalidSpec, "cannot serialize non-finite float to JSON"))
+			}
+			sb.AppendF64(f)
+		}
+		.Str(s) => WriteJsonString(sb, s)
+		.Arr(items) => {
+			if depth >= maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON serialization max depth exceeded"))
+			}
+			sb.AppendByte(b'[')
+			let n = items.Len()
+			if n > 0 {
+				var i: I64 = 0
+				for i < n {
+					if i > 0 {
+						sb.AppendByte(b',')
+					}
+					if indent > 0 {
+						sb.AppendByte(b'\n')
+						WriteJsonIndent(sb, depth + 1, indent)
+					}
+					try WriteJsonValueSorted(sb, items[i], indent, depth + 1, maxDepth)
+					i += 1
+				}
+				if indent > 0 {
+					sb.AppendByte(b'\n')
+					WriteJsonIndent(sb, depth, indent)
+				}
+			}
+			sb.AppendByte(b']')
+		}
+		.Obj(entries) => {
+			if depth >= maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON serialization max depth exceeded"))
+			}
+			sb.AppendByte(b'{')
+			let n = entries.Len()
+			if n > 0 {
+				if n == 1 {
+					for k, val in entries {
+						WriteKeyPrefix(sb, true, depth + 1, indent, k)
+						try WriteJsonValueSorted(sb, val, indent, depth + 1, maxDepth)
+					}
+				} else {
+					let keys = entries.Keys()
+					SortStringsInPlace(keys)
+					var i: I64 = 0
+					for i < keys.Len() {
+						let k = keys[i]
+						WriteKeyPrefix(sb, i == 0, depth + 1, indent, k)
+						let val = entries.GetOr(k, json.Value.Null)
+						try WriteJsonValueSorted(sb, val, indent, depth + 1, maxDepth)
+						i += 1
+					}
+				}
+				if indent > 0 {
+					sb.AppendByte(b'\n')
+					WriteJsonIndent(sb, depth, indent)
+				}
+			}
+			sb.AppendByte(b'}')
+		}
+	}
+	.Ok(.())
+}
+
+fun WriteMediaTypeJson(
+	sb: StringBuilder,
+	mt: MediaType,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Sorted keys: "example", "schema".
+	sb.AppendByte(b'{')
+	var first = true
+	match mt.example {
+		.Some(ex) => {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "example")
+			first = false
+			try WriteJsonValueSorted(sb, ex, indent, depth + 1, maxDepth)
+		}
+		.None => .()
+	}
+	if mt.schemaRef.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "schema")
+		first = false
+		WriteSchemaRefDirect(sb, mt.schemaRef, depth + 1, indent)
+	} else {
+		match mt.schema {
+			.Some(s) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "schema")
+				first = false
+				try WriteJsonValueSorted(sb, s, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+	}
+	if !first && indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteParameterJson(sb: StringBuilder, p: Parameter, indent: I64, depth: I64, maxDepth: I64) -> Unit ! OpenApiError {
+	// Sorted keys: "deprecated", "description", "example", "in", "name", "required", "schema".
+	sb.AppendByte(b'{')
+	var first = true
+	if p.deprecated {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "deprecated")
+		first = false
+		sb.Append("true")
+	}
+	if p.description.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+		first = false
+		WriteJsonString(sb, p.description)
+	}
+	match p.example {
+		.Some(ex) => {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "example")
+			first = false
+			try WriteJsonValueSorted(sb, ex, indent, depth + 1, maxDepth)
+		}
+		.None => .()
+	}
+	WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "in")
+	first = false
+	sb.AppendByte(b'"')
+	sb.Append(p.location.AsWire())
+	sb.AppendByte(b'"')
+	WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "name")
+	WriteJsonString(sb, p.name)
+	if p.required || p.location == .Path {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "required")
+		sb.Append("true")
+	}
+	if p.schemaRef.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "schema")
+		WriteSchemaRefDirect(sb, p.schemaRef, depth + 1, indent)
+	} else {
+		match p.schema {
+			.Some(s) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "schema")
+				try WriteJsonValueSorted(sb, s, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteSecurityReqsJson(sb: StringBuilder, reqs: List[SecurityRequirement], indent: I64, depth: I64) {
+	sb.AppendByte(b'[')
+	let n = reqs.Len()
+	if n > 0 {
+		var i: I64 = 0
+		for i < n {
+			if i > 0 {
+				sb.AppendByte(b',')
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 1, indent)
+			}
+			let req = reqs[i]
+			sb.AppendByte(b'{')
+			WriteKeyPrefix(sb, true, depth + 2, indent, req.name)
+			sb.AppendByte(b'[')
+			let sn = req.scopes.Len()
+			if sn > 0 {
+				var j: I64 = 0
+				for j < sn {
+					if j > 0 {
+						sb.AppendByte(b',')
+					}
+					if indent > 0 {
+						sb.AppendByte(b'\n')
+						WriteJsonIndent(sb, depth + 3, indent)
+					}
+					WriteJsonString(sb, req.scopes[j])
+					j += 1
+				}
+				if indent > 0 {
+					sb.AppendByte(b'\n')
+					WriteJsonIndent(sb, depth + 2, indent)
+				}
+			}
+			sb.AppendByte(b']')
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 1, indent)
+			}
+			sb.AppendByte(b'}')
+			i += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth, indent)
+		}
+	}
+	sb.AppendByte(b']')
+}
+
+fun WriteContentMapJson(
+	sb: StringBuilder,
+	content: Map[String, MediaType],
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	sb.AppendByte(b'{')
+	let n = content.Len()
+	if n > 0 {
+		if n == 1 {
+			for mime, mt in content {
+				WriteKeyPrefix(sb, true, depth + 1, indent, mime)
+				try WriteMediaTypeJson(sb, mt, indent, depth + 1, maxDepth)
+			}
+		} else {
+			let keys = content.Keys()
+			SortStringsInPlace(keys)
+			var i: I64 = 0
+			for i < keys.Len() {
+				let mime = keys[i]
+				match content.Get(mime) {
+					.Some(mt) => {
+						WriteKeyPrefix(sb, i == 0, depth + 1, indent, mime)
+						try WriteMediaTypeJson(sb, mt, indent, depth + 1, maxDepth)
+					}
+					.None => .()
+				}
+				i += 1
+			}
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth, indent)
+		}
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteResponseJson(
+	sb: StringBuilder,
+	resp: Response,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Sorted keys: "content", "description", "headers".
+	sb.AppendByte(b'{')
+	var first = true
+	if resp.content.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "content")
+		first = false
+		try WriteContentMapJson(sb, resp.content, indent, depth + 1, maxDepth)
+	}
+	WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+	first = false
+	WriteJsonString(sb, resp.description)
+	if resp.headers.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "headers")
+		sb.AppendByte(b'{')
+		if resp.headers.Len() == 1 {
+			for hName, hParam in resp.headers {
+				WriteKeyPrefix(sb, true, depth + 2, indent, hName)
+				try WriteParameterJson(sb, hParam, indent, depth + 2, maxDepth)
+			}
+		} else {
+			let hKeys = resp.headers.Keys()
+			SortStringsInPlace(hKeys)
+			var hi: I64 = 0
+			for hi < hKeys.Len() {
+				let hName = hKeys[hi]
+				match resp.headers.Get(hName) {
+					.Some(hParam) => {
+						WriteKeyPrefix(sb, hi == 0, depth + 2, indent, hName)
+						try WriteParameterJson(sb, hParam, indent, depth + 2, maxDepth)
+					}
+					.None => .()
+				}
+				hi += 1
+			}
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+		sb.AppendByte(b'}')
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteOperationJson(
+	sb: StringBuilder,
+	op: Operation,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Sorted keys: "deprecated", "description", "operationId", "parameters", "requestBody", "responses", "security", "summary", "tags".
+	sb.AppendByte(b'{')
+	var first = true
+	if op.deprecated {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "deprecated")
+		first = false
+		sb.Append("true")
+	}
+	if op.description.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+		first = false
+		WriteJsonString(sb, op.description)
+	}
+	if op.operationId.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "operationId")
+		first = false
+		WriteJsonString(sb, op.operationId)
+	}
+	if op.parameters.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "parameters")
+		first = false
+		sb.AppendByte(b'[')
+		var i: I64 = 0
+		for i < op.parameters.Len() {
+			if i > 0 {
+				sb.AppendByte(b',')
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 2, indent)
+			}
+			try WriteParameterJson(sb, op.parameters[i], indent, depth + 2, maxDepth)
+			i += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+		sb.AppendByte(b']')
+	}
+	match op.requestBody {
+		.Some(rb) => {
+			// Sorted keys: "content", "description", "required".
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "requestBody")
+			first = false
+			sb.AppendByte(b'{')
+			WriteLiteralKeyPrefix(sb, true, depth + 2, indent, "content")
+			try WriteContentMapJson(sb, rb.content, indent, depth + 2, maxDepth)
+			if rb.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, false, depth + 2, indent, "description")
+				WriteJsonString(sb, rb.description)
+			}
+			if rb.required {
+				WriteLiteralKeyPrefix(sb, false, depth + 2, indent, "required")
+				sb.Append("true")
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 1, indent)
+			}
+			sb.AppendByte(b'}')
+		}
+		.None => .()
+	}
+	WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "responses")
+	first = false
+	sb.AppendByte(b'{')
+	let rLen = op.responses.Len()
+	if rLen > 0 {
+		if rLen == 1 {
+			for code, resp in op.responses {
+				WriteKeyPrefix(sb, true, depth + 2, indent, code)
+				try WriteResponseJson(sb, resp, indent, depth + 2, maxDepth)
+			}
+		} else {
+			let codes = op.responses.Keys()
+			SortStringsInPlace(codes)
+			var ri: I64 = 0
+			for ri < codes.Len() {
+				let code = codes[ri]
+				match op.responses.Get(code) {
+					.Some(resp) => {
+						WriteKeyPrefix(sb, ri == 0, depth + 2, indent, code)
+						try WriteResponseJson(sb, resp, indent, depth + 2, maxDepth)
+					}
+					.None => .()
+				}
+				ri += 1
+			}
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+	}
+	sb.AppendByte(b'}')
+	if op.security.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "security")
+		WriteSecurityReqsJson(sb, op.security, indent, depth + 1)
+	}
+	if op.summary.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "summary")
+		WriteJsonString(sb, op.summary)
+	}
+	if op.tags.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "tags")
+		sb.AppendByte(b'[')
+		var ti: I64 = 0
+		for ti < op.tags.Len() {
+			if ti > 0 {
+				sb.AppendByte(b',')
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 2, indent)
+			}
+			WriteJsonString(sb, op.tags[ti])
+			ti += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+		sb.AppendByte(b']')
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteSecuritySchemeJson(sb: StringBuilder, s: SecurityScheme, indent: I64, depth: I64) {
+	sb.AppendByte(b'{')
+	var first = true
+	match s.kind {
+		.Bearer => {
+			// Sorted keys: "bearerFormat", "description", "scheme", "type".
+			if s.bearerFormat.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "bearerFormat")
+				first = false
+				WriteJsonString(sb, s.bearerFormat)
+			}
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "scheme")
+			first = false
+			sb.Append(#""bearer""#)
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "type")
+			sb.Append(#""http""#)
+		}
+		.HttpBasic => {
+			// Sorted keys: "description", "scheme", "type".
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "scheme")
+			first = false
+			sb.Append(#""basic""#)
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "type")
+			sb.Append(#""http""#)
+		}
+		.ApiKey => {
+			// Sorted keys: "description", "in", "name", "type".
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "in")
+			first = false
+			WriteJsonString(sb, s.apiKeyIn.AsWire())
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "name")
+			WriteJsonString(sb, s.apiKeyName)
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "type")
+			sb.Append(#""apiKey""#)
+		}
+		.OAuth2 => {
+			// Sorted keys: "description", "flows", "type".
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "flows")
+			first = false
+			sb.Append("{}")
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "type")
+			sb.Append(#""oauth2""#)
+		}
+		.OpenIdConnect => {
+			// Sorted keys: "description", "openIdConnectUrl", "type".
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "openIdConnectUrl")
+			first = false
+			WriteJsonString(sb, s.openIdConnectUrl)
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "type")
+			sb.Append(#""openIdConnect""#)
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+}
+
+fun WritePathItemJson(
+	sb: StringBuilder,
+	item: PathItem,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Ultra-fast zero-lookup path for single-method routes without PathItem-level summary/description.
+	if item.operations.Len() == 1 && item.description.Len() == 0 && item.summary.Len() == 0 {
+		sb.AppendByte(b'{')
+		for m, op in item.operations {
+			let key = match m {
+				"get" | "GET" => "get"
+				"post" | "POST" => "post"
+				"put" | "PUT" => "put"
+				"delete" | "DELETE" => "delete"
+				"patch" | "PATCH" => "patch"
+				"head" | "HEAD" => "head"
+				"options" | "OPTIONS" => "options"
+				"trace" | "TRACE" => "trace"
+				_ => AsciiLower(m)
+			}
+			WriteLiteralKeyPrefix(sb, true, depth + 1, indent, key)
+			try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth, indent)
+		}
+		sb.AppendByte(b'}')
+		return .Ok(.())
+	}
+	// Check if all keys in `item.operations` are already canonical lowercase HTTP verbs (fast zero-alloc path).
+	var allLower = true
+	for m, _ in item.operations {
+		if m != "delete" && m != "get" && m != "head" && m != "options" && m != "patch" &&
+				m != "post" && m != "put" && m != "trace" {
+			allLower = false
+			break
+		}
+	}
+	sb.AppendByte(b'{')
+	var first = true
+	if allLower {
+		// Exact alphabetical order of all possible PathItem keys:
+		// "delete" < "description" < "get" < "head" < "options" < "patch" < "post" < "put" < "summary" < "trace".
+		match item.operations.Get("delete") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "delete")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		if item.description.Len() > 0 {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+			first = false
+			WriteJsonString(sb, item.description)
+		}
+		match item.operations.Get("get") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "get")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		match item.operations.Get("head") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "head")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		match item.operations.Get("options") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "options")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		match item.operations.Get("patch") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "patch")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		match item.operations.Get("post") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "post")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		match item.operations.Get("put") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "put")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		if item.summary.Len() > 0 {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "summary")
+			first = false
+			WriteJsonString(sb, item.summary)
+		}
+		match item.operations.Get("trace") {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "trace")
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+	} else {
+		// Fallback when caller mutated `item.operations` directly with mixed-case method keys.
+		let normOps: Map[String, Operation] = [:]
+		for m, op in item.operations {
+			normOps.Set(AsciiLower(m), op)
+		}
+		let keys: List[String] = []
+		if item.description.Len() > 0 {
+			keys.Push("description")
+		}
+		if item.summary.Len() > 0 {
+			keys.Push("summary")
+		}
+		for m, _ in normOps {
+			keys.Push(m)
+		}
+		SortStringsInPlace(keys)
+		var ki: I64 = 0
+		for ki < keys.Len() {
+			let k = keys[ki]
+			if k == "description" {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, item.description)
+			} else if k == "summary" {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "summary")
+				first = false
+				WriteJsonString(sb, item.summary)
+			} else {
+				match normOps.Get(k) {
+					.Some(op) => {
+						WriteKeyPrefix(sb, first, depth + 1, indent, k)
+						first = false
+						try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+					}
+					.None => .()
+				}
+			}
+			ki += 1
+		}
+	}
+	if !first && indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteOpenApiDocJson(doc: OpenApiDoc, sb: StringBuilder, indent: I64) -> Unit ! OpenApiError {
+	let maxDepth = doc.limits.maxJsonDepth + 16
+	// Root sorted keys: "components", "info", "openapi", "paths", "security", "servers", "tags".
+	sb.AppendByte(b'{')
+	var first = true
+
+	let hasSchemas = doc.components.schemas.Len() > 0
+	let hasSchemes = doc.components.securitySchemes.Len() > 0
+	if hasSchemas || hasSchemes {
+		WriteLiteralKeyPrefix(sb, first, 1, indent, "components")
+		first = false
+		sb.AppendByte(b'{')
+		var cFirst = true
+		if hasSchemas {
+			WriteLiteralKeyPrefix(sb, cFirst, 2, indent, "schemas")
+			cFirst = false
+			sb.AppendByte(b'{')
+			let sKeys = doc.components.schemas.Keys()
+			SortStringsInPlace(sKeys)
+			var si: I64 = 0
+			for si < sKeys.Len() {
+				let sName = sKeys[si]
+				match doc.components.schemas.Get(sName) {
+					.Some(sVal) => {
+						WriteKeyPrefix(sb, si == 0, 3, indent, sName)
+						try WriteJsonValueSorted(sb, sVal, indent, 3, maxDepth)
+					}
+					.None => .()
+				}
+				si += 1
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			sb.AppendByte(b'}')
+		}
+		if hasSchemes {
+			WriteLiteralKeyPrefix(sb, cFirst, 2, indent, "securitySchemes")
+			cFirst = false
+			sb.AppendByte(b'{')
+			let scKeys = doc.components.securitySchemes.Keys()
+			SortStringsInPlace(scKeys)
+			var sci: I64 = 0
+			for sci < scKeys.Len() {
+				let schName = scKeys[sci]
+				match doc.components.securitySchemes.Get(schName) {
+					.Some(schVal) => {
+						WriteKeyPrefix(sb, sci == 0, 3, indent, schName)
+						WriteSecuritySchemeJson(sb, schVal, indent, 3)
+					}
+					.None => .()
+				}
+				sci += 1
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			sb.AppendByte(b'}')
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, 1, indent)
+		}
+		sb.AppendByte(b'}')
+	}
+
+	// "info": sorted keys "contact", "description", "license", "summary", "termsOfService", "title", "version".
+	WriteLiteralKeyPrefix(sb, first, 1, indent, "info")
+	first = false
+	sb.AppendByte(b'{')
+	var iFirst = true
+	match doc.info.contact {
+		.Some(c) => {
+			WriteLiteralKeyPrefix(sb, iFirst, 2, indent, "contact")
+			iFirst = false
+			sb.AppendByte(b'{')
+			var cf = true
+			if c.email.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, cf, 3, indent, "email")
+				cf = false
+				WriteJsonString(sb, c.email)
+			}
+			if c.name.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, cf, 3, indent, "name")
+				cf = false
+				WriteJsonString(sb, c.name)
+			}
+			if c.url.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, cf, 3, indent, "url")
+				cf = false
+				WriteJsonString(sb, c.url)
+			}
+			if !cf && indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			sb.AppendByte(b'}')
+		}
+		.None => .()
+	}
+	if doc.info.description.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, iFirst, 2, indent, "description")
+		iFirst = false
+		WriteJsonString(sb, doc.info.description)
+	}
+	match doc.info.license {
+		.Some(l) => {
+			WriteLiteralKeyPrefix(sb, iFirst, 2, indent, "license")
+			iFirst = false
+			sb.AppendByte(b'{')
+			var lf = true
+			if l.identifier.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, lf, 3, indent, "identifier")
+				lf = false
+				WriteJsonString(sb, l.identifier)
+			}
+			if l.name.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, lf, 3, indent, "name")
+				lf = false
+				WriteJsonString(sb, l.name)
+			}
+			if l.url.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, lf, 3, indent, "url")
+				lf = false
+				WriteJsonString(sb, l.url)
+			}
+			if !lf && indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			sb.AppendByte(b'}')
+		}
+		.None => .()
+	}
+	if doc.info.summary.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, iFirst, 2, indent, "summary")
+		iFirst = false
+		WriteJsonString(sb, doc.info.summary)
+	}
+	if doc.info.termsOfService.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, iFirst, 2, indent, "termsOfService")
+		iFirst = false
+		WriteJsonString(sb, doc.info.termsOfService)
+	}
+	WriteLiteralKeyPrefix(sb, iFirst, 2, indent, "title")
+	iFirst = false
+	WriteJsonString(sb, doc.info.title)
+	WriteLiteralKeyPrefix(sb, iFirst, 2, indent, "version")
+	WriteJsonString(sb, doc.info.version)
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, 1, indent)
+	}
+	sb.AppendByte(b'}')
+
+	// "openapi"
+	WriteLiteralKeyPrefix(sb, first, 1, indent, "openapi")
+	WriteJsonString(sb, doc.openapi)
+
+	// "paths"
+	WriteLiteralKeyPrefix(sb, first, 1, indent, "paths")
+	sb.AppendByte(b'{')
+	if doc.paths.Len() > 0 {
+		let pKeys = doc.paths.Keys()
+		SortStringsInPlace(pKeys)
+		var pi: I64 = 0
+		for pi < pKeys.Len() {
+			let p = pKeys[pi]
+			match doc.paths.Get(p) {
+				.Some(item) => {
+					WriteKeyPrefix(sb, pi == 0, 2, indent, p)
+					try WritePathItemJson(sb, item, indent, 2, maxDepth)
+				}
+				.None => .()
+			}
+			pi += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, 1, indent)
+		}
+	}
+	sb.AppendByte(b'}')
+
+	// "security"
+	if doc.security.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, 1, indent, "security")
+		WriteSecurityReqsJson(sb, doc.security, indent, 1)
+	}
+
+	// "servers"
+	if doc.servers.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, 1, indent, "servers")
+		sb.AppendByte(b'[')
+		var si: I64 = 0
+		for si < doc.servers.Len() {
+			if si > 0 {
+				sb.AppendByte(b',')
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			let srv = doc.servers[si]
+			sb.AppendByte(b'{')
+			var sf = true
+			if srv.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, sf, 3, indent, "description")
+				sf = false
+				WriteJsonString(sb, srv.description)
+			}
+			WriteLiteralKeyPrefix(sb, sf, 3, indent, "url")
+			WriteJsonString(sb, srv.url)
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			sb.AppendByte(b'}')
+			si += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, 1, indent)
+		}
+		sb.AppendByte(b']')
+	}
+
+	// "tags"
+	if doc.tags.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, 1, indent, "tags")
+		sb.AppendByte(b'[')
+		var ti: I64 = 0
+		for ti < doc.tags.Len() {
+			if ti > 0 {
+				sb.AppendByte(b',')
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			let tag = doc.tags[ti]
+			sb.AppendByte(b'{')
+			var tf = true
+			if tag.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, tf, 3, indent, "description")
+				tf = false
+				WriteJsonString(sb, tag.description)
+			}
+			WriteLiteralKeyPrefix(sb, tf, 3, indent, "name")
+			WriteJsonString(sb, tag.name)
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, 2, indent)
+			}
+			sb.AppendByte(b'}')
+			ti += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, 1, indent)
+		}
+		sb.AppendByte(b']')
+	}
+
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
 
 fun MediaTypeToJson(mt: MediaType) -> json.Value {
 	let obj: Map[String, json.Value] = [:]
@@ -301,6 +1430,18 @@ def OpenApiDoc {
 		.Ok(json.Value.Obj(root))
 	}
 
+	/// Validates and streams compact, key-sorted, deterministic JSON directly into `sb`.
+	pub fun ToJsonInto(self, sb: StringBuilder) -> Unit ! OpenApiError {
+		self.ToJsonPrettyInto(0, sb)
+	}
+
+	/// Validates and streams key-sorted deterministic JSON with `indent` spaces directly into `sb`.
+	pub fun ToJsonPrettyInto(self, indent: I64, sb: StringBuilder) -> Unit ! OpenApiError {
+		try self.Validate()
+		let normIndent = if indent < 0 { 0 } else { indent }
+		WriteOpenApiDocJson(self, sb, normIndent)
+	}
+
 	/// Validates and serializes this document as compact, key-sorted, deterministic JSON.
 	pub fun ToJson(self) -> String ! OpenApiError {
 		self.ToJsonPretty(0)
@@ -308,22 +1449,12 @@ def OpenApiDoc {
 
 	/// Validates and serializes this document as key-sorted deterministic JSON with `indent` spaces.
 	pub fun ToJsonPretty(self, indent: I64) -> String ! OpenApiError {
-		let val = try self.ToJsonValue()
+		try self.Validate()
 		let normIndent = if indent < 0 { 0 } else { indent }
-		let opts = json.StringifyConfig{
-			sortKeys: true
-			indent: normIndent
-			maxDepth: self.limits.maxJsonDepth + 16
-		}
-		match val.TryStringifyWith(opts) {
-			.Ok(s) => .Ok(s)
-			.Err(e) => {
-				let kind = match e.kind {
-					.MaxDepthExceeded => OpenApiErrorKind.LimitExceeded
-					_ => OpenApiErrorKind.InvalidSpec
-				}
-				.Err(OpenApiError.New(kind, e.ToString()))
-			}
-		}
+		let estCap = 512 + self.paths.Len() * (if normIndent > 0 { 512 } else { 320 }) +
+			self.components.schemas.Len() * 256
+		let sb = StringBuilder.WithCapacity(estCap)
+		try WriteOpenApiDocJson(self, sb, normIndent)
+		.Ok(sb.Build())
 	}
 }

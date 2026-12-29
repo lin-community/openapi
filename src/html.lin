@@ -1,100 +1,205 @@
-//! XSS-safe Swagger UI HTML renderer and URL/escaping utilities.
+//! XSS-safe Swagger UI, Scalar, and zero-CDN HTML renderers and escaping utilities.
+
+/// Appends HTML-escaped text/attribute content (`&`, `<`, `>`, `"`, `'`) directly into `sb`,
+/// bulk-copying clean byte runs without intermediate allocations.
+pub fun EscapeHtmlInto(s: String, sb: StringBuilder) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'' {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'&' {
+				sb.Append("&amp;")
+			} else if b == b'<' {
+				sb.Append("&lt;")
+			} else if b == b'>' {
+				sb.Append("&gt;")
+			} else if b == b'"' {
+				sb.Append("&quot;")
+			} else {
+				sb.Append("&#39;")
+			}
+			chunkStart = i + 1
+		}
+		i += 1
+	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+}
 
 /// Escapes HTML text and quoted attribute special characters (`&`, `<`, `>`, `"`, `'`).
 pub fun EscapeHtml(s: String) -> String {
-	let n = s.Len()
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var first: I64 = -1
 	var i: I64 = 0
-	var needsEscape = false
 	for i < n {
-		let b = s.ByteAt(i)
+		let b = bytes[i]
 		if b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'' {
-			needsEscape = true
+			first = i
 			break
 		}
 		i += 1
 	}
-	if !needsEscape {
+	if first < 0 {
 		return s
 	}
 	let sb = StringBuilder.WithCapacity(n + 16)
-	i = 0
+	EscapeHtmlInto(s, sb)
+	sb.Build()
+}
+
+/// Appends a JS-string-escaped value directly into `sb`, neutralizing quotes, backslashes,
+/// control bytes, `<`, `>`, `/`, `&`, and U+2028/U+2029 without intermediate allocations.
+pub fun EscapeJsStringInto(s: String, sb: StringBuilder) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	let hex = "0123456789abcdef"
+	var chunkStart: I64 = 0
+	var i: I64 = 0
 	for i < n {
-		let b = s.ByteAt(i)
-		if b == b'&' {
-			sb.Append("&amp;")
-		} else if b == b'<' {
-			sb.Append("&lt;")
-		} else if b == b'>' {
-			sb.Append("&gt;")
-		} else if b == b'"' {
-			sb.Append("&quot;")
-		} else if b == b'\'' {
-			sb.Append("&#39;")
-		} else {
-			sb.AppendByte(b)
+		let b = bytes[i]
+		let isSep = b == 0xE2u8 && i + 2 < n && bytes[i + 1] == 0x80u8 &&
+			(bytes[i + 2] == 0xA8u8 || bytes[i + 2] == 0xA9u8)
+		let needsEsc = b < 0x20u8 || b == 0x7Fu8 || b == b'\\' || b == b'"' || b == b'\'' || b == b'<' ||
+			b == b'>' || b == b'/' || b == b'&' || isSep
+		if needsEsc {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\'' {
+				sb.Append("\\u0027")
+			} else if b == b'<' {
+				sb.Append("\\u003c")
+			} else if b == b'>' {
+				sb.Append("\\u003e")
+			} else if b == b'/' {
+				sb.Append("\\/")
+			} else if b == b'&' {
+				sb.Append("\\u0026")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if isSep {
+				if bytes[i + 2] == 0xA8u8 {
+					sb.Append("\\u2028")
+				} else {
+					sb.Append("\\u2029")
+				}
+				i += 2
+			} else {
+				let hi = ((b as I64) >> 4) & 15
+				let lo = (b as I64) & 15
+				sb.Append("\\u00")
+				sb.AppendByte(hex.ByteAt(hi))
+				sb.AppendByte(hex.ByteAt(lo))
+			}
+			chunkStart = i + 1
 		}
 		i += 1
 	}
-	sb.Build()
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+}
+
+/// Fused HTML-then-JS escaping equivalent to `EscapeJsString(EscapeHtml(s))` with zero intermediate strings.
+fun AppendEscapeHtmlThenJs(s: String, sb: StringBuilder) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	let hex = "0123456789abcdef"
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		let isSep = b == 0xE2u8 && i + 2 < n && bytes[i + 1] == 0x80u8 &&
+			(bytes[i + 2] == 0xA8u8 || bytes[i + 2] == 0xA9u8)
+		let needsEsc = b < 0x20u8 || b == 0x7Fu8 || b == b'\\' || b == b'"' || b == b'\'' || b == b'<' ||
+			b == b'>' || b == b'/' || b == b'&' || isSep
+		if needsEsc {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'&' {
+				sb.Append("\\u0026amp;")
+			} else if b == b'<' {
+				sb.Append("\\u0026lt;")
+			} else if b == b'>' {
+				sb.Append("\\u0026gt;")
+			} else if b == b'"' {
+				sb.Append("\\u0026quot;")
+			} else if b == b'\'' {
+				sb.Append("\\u0026#39;")
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'/' {
+				sb.Append("\\/")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if isSep {
+				if bytes[i + 2] == 0xA8u8 {
+					sb.Append("\\u2028")
+				} else {
+					sb.Append("\\u2029")
+				}
+				i += 2
+			} else {
+				let hi = ((b as I64) >> 4) & 15
+				let lo = (b as I64) & 15
+				sb.Append("\\u00")
+				sb.AppendByte(hex.ByteAt(hi))
+				sb.AppendByte(hex.ByteAt(lo))
+			}
+			chunkStart = i + 1
+		}
+		i += 1
+	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
 }
 
 /// Escapes a string for safe embedding inside a double-quoted JavaScript string literal
 /// inside an inline `<script>` tag (neutralizing quotes, backslashes, control bytes,
 /// `<`, `>`, `/`, and U+2028/U+2029).
 pub fun EscapeJsString(s: String) -> String {
-	let n = s.Len()
-	let hex = "0123456789abcdef"
-	let sb = StringBuilder.WithCapacity(n + 16)
-	var i: I64 = 0
-	for i < n {
-		let b = s.ByteAt(i)
-		if b == b'\\' {
-			sb.Append(#"\\"#)
-		} else if b == b'"' {
-			sb.Append(#"\""#)
-		} else if b == b'\'' {
-			sb.Append("\\u0027")
-		} else if b == b'<' {
-			sb.Append("\\u003c")
-		} else if b == b'>' {
-			sb.Append("\\u003e")
-		} else if b == b'/' {
-			sb.Append("\\/")
-		} else if b == b'&' {
-			sb.Append("\\u0026")
-		} else if b == b'\n' {
-			sb.Append("\\n")
-		} else if b == b'\r' {
-			sb.Append("\\r")
-		} else if b == b'\t' {
-			sb.Append("\\t")
-		} else if b < 0x20u8 || b == 0x7Fu8 {
-			let hi = ((b as I64) >> 4) & 15
-			let lo = (b as I64) & 15
-			sb.Append("\\u00")
-			sb.AppendByte(hex.ByteAt(hi))
-			sb.AppendByte(hex.ByteAt(lo))
-		} else if b == 0xE2u8 && i + 2 < n && s.ByteAt(i + 1) == 0x80u8 && s.ByteAt(i + 2) == 0xA8u8 {
-			sb.Append("\\u2028")
-			i += 2
-		} else if b == 0xE2u8 && i + 2 < n && s.ByteAt(i + 1) == 0x80u8 && s.ByteAt(i + 2) == 0xA9u8 {
-			sb.Append("\\u2029")
-			i += 2
-		} else {
-			sb.AppendByte(b)
-		}
-		i += 1
-	}
+	let sb = StringBuilder.WithCapacity(s.Len() + 16)
+	EscapeJsStringInto(s, sb)
 	sb.Build()
 }
 
 fun ValidateDomId(domId: String) -> Unit ! OpenApiError {
-	if domId.Len() == 0 || domId.Len() > 64 {
+	let bytes = domId.Bytes()
+	let n = bytes.Len()
+	if n == 0 || n > 64 {
 		return .Err(OpenApiError.New(.InvalidSpec, "Swagger DOM id must be 1..64 bytes"))
 	}
 	var i: I64 = 0
-	for i < domId.Len() {
-		let b = domId.ByteAt(i)
+	for i < n {
+		let b = bytes[i]
 		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
 			b == b'-' || b == b'_'
 		if !ok {
@@ -234,8 +339,8 @@ pub fun RenderSwaggerHtml(specUrl: String, title: String, scriptUrl: String) -> 
 	RenderSwaggerHtmlWith(SwaggerHtmlOptions{ specUrl: specUrl; title: title; scriptUrl: scriptUrl })
 }
 
-/// Renders a Swagger UI HTML page using explicit `SwaggerHtmlOptions`.
-pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError {
+/// Validates and appends a Swagger UI HTML page directly into `sb` with zero intermediate escaped strings.
+pub fun RenderSwaggerHtmlInto(opts: SwaggerHtmlOptions, sb: StringBuilder) -> Unit ! OpenApiError {
 	try ValidateSafeUrl(opts.specUrl, true, opts.limits.maxUrlLen, "specUrl")
 	try ValidateSafeUrl(opts.scriptUrl, true, opts.limits.maxUrlLen, "scriptUrl")
 	if opts.cssUrl.Len() > 0 {
@@ -252,53 +357,54 @@ pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError
 	}
 	try ValidateDomId(opts.domId)
 
-	let safeTitleHtml = EscapeHtml(opts.title)
-	let safeTitleJs = EscapeJsString(safeTitleHtml)
-	let safeSpecJs = EscapeJsString(opts.specUrl)
-	let safeScriptAttr = EscapeHtml(opts.scriptUrl)
 	let safeDomId = opts.domId
-
-	let sb = StringBuilder.WithCapacity(768 + SWAGGER_LIN_THEME_CSS.Len() + opts.specUrl.Len() + opts.scriptUrl.Len() + opts.title.Len())
-	sb.Append(#"<!DOCTYPE html>\#n<html lang="en">\#n<head>\#n"#)
-	sb.Append(#"  <meta charset="utf-8">\#n"#)
-	sb.Append(#"  <meta name="viewport" content="width=device-width, initial-scale=1">\#n"#)
-	sb.Append("  <title>")
-	sb.Append(safeTitleHtml)
+	sb.Append("""
+		<!DOCTYPE html>
+		<html lang="en">
+		<head>
+		  <meta charset="utf-8">
+		  <meta name="viewport" content="width=device-width, initial-scale=1">
+		  <title>
+		""")
+	EscapeHtmlInto(opts.title, sb)
 	sb.Append("</title>\n")
 	if opts.cssUrl.Len() > 0 {
 		sb.Append(#"  <link rel="stylesheet" href=""#)
-		sb.Append(EscapeHtml(opts.cssUrl))
+		EscapeHtmlInto(opts.cssUrl, sb)
 		sb.Append("\">\n")
 	}
 	sb.Append("  <style>\n")
 	sb.Append(SWAGGER_LIN_THEME_CSS)
-	sb.Append("  </style>\n")
-	sb.Append("</head>\n<body>\n")
-	sb.Append("  <div id=\"")
+	sb.Append("  </style>\n</head>\n<body>\n  <div id=\"")
 	sb.Append(safeDomId)
 	sb.Append(#"" data-title=""#)
-	sb.Append(safeTitleHtml)
-	sb.Append("\"></div>\n")
-	sb.Append("  <script src=\"")
-	sb.Append(safeScriptAttr)
-	sb.Append("\"></script>\n")
-	sb.Append("  <script>\n")
-	sb.Append(#"    window.addEventListener("load", function () {\#n"#)
-	sb.Append("      var uiTitle = \"")
-	sb.Append(safeTitleJs)
-	sb.Append("\";\n")
-	sb.Append("      if (document.title !== uiTitle) { document.title = uiTitle; }\n")
-	sb.Append("      window.ui = SwaggerUIBundle({\n")
-	sb.Append("        url: \"")
-	sb.Append(safeSpecJs)
-	sb.Append("\",\n")
-	sb.Append("        dom_id: \"#")
+	EscapeHtmlInto(opts.title, sb)
+	sb.Append(#""></div>\#n  <script src=""#)
+	EscapeHtmlInto(opts.scriptUrl, sb)
+	sb.Append("""
+		"></script>
+		  <script>
+		    window.addEventListener("load", function () {
+		      var uiTitle = "
+		""")
+	AppendEscapeHtmlThenJs(opts.title, sb)
+	sb.Append("""
+		";
+		      if (document.title !== uiTitle) { document.title = uiTitle; }
+		      window.ui = SwaggerUIBundle({
+		        url: "
+		""")
+	EscapeJsStringInto(opts.specUrl, sb)
+	sb.Append(##"",\##n        dom_id: "#"##)
 	sb.Append(safeDomId)
-	sb.Append("\"\n")
-	sb.Append("      });\n")
-	sb.Append("    });\n")
-	sb.Append("  </script>\n")
-	sb.Append("</body>\n</html>\n")
+	sb.Append("\"\n      });\n    });\n  </script>\n</body>\n</html>\n")
+	.Ok(.())
+}
+
+/// Renders a Swagger UI HTML page using explicit `SwaggerHtmlOptions`.
+pub fun RenderSwaggerHtmlWith(opts: SwaggerHtmlOptions) -> String ! OpenApiError {
+	let sb = StringBuilder.WithCapacity(768 + SWAGGER_LIN_THEME_CSS.Len() + opts.specUrl.Len() + opts.scriptUrl.Len() + opts.title.Len() * 3)
+	try RenderSwaggerHtmlInto(opts, sb)
 	.Ok(sb.Build())
 }
 
@@ -309,8 +415,8 @@ pub fun RenderScalarHtml(specUrl: String, title: String, scriptUrl: String) -> S
 	RenderScalarHtmlWith(ScalarHtmlOptions{ specUrl: specUrl; title: title; scriptUrl: scriptUrl })
 }
 
-/// Renders a Scalar API Reference HTML page using explicit `ScalarHtmlOptions`.
-pub fun RenderScalarHtmlWith(opts: ScalarHtmlOptions) -> String ! OpenApiError {
+/// Validates and appends a Scalar API Reference HTML page directly into `sb`.
+pub fun RenderScalarHtmlInto(opts: ScalarHtmlOptions, sb: StringBuilder) -> Unit ! OpenApiError {
 	try ValidateLimits(opts.limits)
 	try ValidateSafeUrl(opts.specUrl, true, opts.limits.maxUrlLen, "specUrl")
 	try ValidateSafeUrl(opts.scriptUrl, true, opts.limits.maxUrlLen, "scriptUrl")
@@ -325,35 +431,34 @@ pub fun RenderScalarHtmlWith(opts: ScalarHtmlOptions) -> String ! OpenApiError {
 	}
 	try ValidateDomId(opts.domId)
 
-	let safeTitleHtml = EscapeHtml(opts.title)
-	let safeTitleJs = EscapeJsString(safeTitleHtml)
-	let safeSpecAttr = EscapeHtml(opts.specUrl)
-	let safeScriptAttr = EscapeHtml(opts.scriptUrl)
 	let safeDomId = opts.domId
-
-	let sb = StringBuilder.WithCapacity(512 + opts.specUrl.Len() + opts.scriptUrl.Len() + opts.title.Len())
-	sb.Append(#"<!DOCTYPE html>\#n<html lang="en">\#n<head>\#n"#)
-	sb.Append(#"  <meta charset="utf-8">\#n"#)
-	sb.Append(#"  <meta name="viewport" content="width=device-width, initial-scale=1">\#n"#)
-	sb.Append("  <title>")
-	sb.Append(safeTitleHtml)
-	sb.Append("</title>\n</head>\n<body>\n")
-	sb.Append("  <script id=\"")
+	sb.Append("""
+		<!DOCTYPE html>
+		<html lang="en">
+		<head>
+		  <meta charset="utf-8">
+		  <meta name="viewport" content="width=device-width, initial-scale=1">
+		  <title>
+		""")
+	EscapeHtmlInto(opts.title, sb)
+	sb.Append("</title>\n</head>\n<body>\n  <script id=\"")
 	sb.Append(safeDomId)
 	sb.Append(#"" data-url=""#)
-	sb.Append(safeSpecAttr)
+	EscapeHtmlInto(opts.specUrl, sb)
 	sb.Append(#"" data-title=""#)
-	sb.Append(safeTitleHtml)
-	sb.Append("\"></script>\n")
-	sb.Append("  <script src=\"")
-	sb.Append(safeScriptAttr)
-	sb.Append("\"></script>\n")
-	sb.Append("  <script>\n")
-	sb.Append("    document.title = \"")
-	sb.Append(safeTitleJs)
-	sb.Append("\";\n")
-	sb.Append("  </script>\n")
-	sb.Append("</body>\n</html>\n")
+	EscapeHtmlInto(opts.title, sb)
+	sb.Append(#""></script>\#n  <script src=""#)
+	EscapeHtmlInto(opts.scriptUrl, sb)
+	sb.Append(#""></script>\#n  <script>\#n    document.title = ""#)
+	AppendEscapeHtmlThenJs(opts.title, sb)
+	sb.Append("\";\n  </script>\n</body>\n</html>\n")
+	.Ok(.())
+}
+
+/// Renders a Scalar API Reference HTML page using explicit `ScalarHtmlOptions`.
+pub fun RenderScalarHtmlWith(opts: ScalarHtmlOptions) -> String ! OpenApiError {
+	let sb = StringBuilder.WithCapacity(512 + opts.specUrl.Len() + opts.scriptUrl.Len() + opts.title.Len() * 3)
+	try RenderScalarHtmlInto(opts, sb)
 	.Ok(sb.Build())
 }
 
@@ -365,54 +470,48 @@ fun SortStringsAsc(items: List[String]) -> List[String] {
 		out.Push(items[i])
 		i += 1
 	}
-	// Insertion sort (deterministic, zero extra deps).
-	i = 1
-	for i < n {
-		let key = out[i]
-		var j = i - 1
-		for j >= 0 && out[j] > key {
-			out.Set(j + 1, out[j])
-			j -= 1
-		}
-		out.Set(j + 1, key)
-		i += 1
-	}
+	SortStringsInPlace(out)
 	out
 }
 
-/// Validates and renders a zero-CDN, script-free, XSS-safe standalone HTML documentation page
-/// directly from an `OpenApiDoc`. Every user-controlled text field (title, summary, description,
-/// servers, tags, paths, parameters, and responses) is strictly HTML-escaped.
-pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
+/// Validates and appends a zero-CDN, script-free, XSS-safe standalone HTML documentation page directly into `sb`.
+pub fun RenderZeroCdnDocsHtmlInto(doc: OpenApiDoc, sb: StringBuilder) -> Unit ! OpenApiError {
 	try doc.Validate()
-	let safeTitle = EscapeHtml(doc.info.title)
-	let safeVersion = EscapeHtml(doc.info.version)
-	let sb = StringBuilder.WithCapacity(1024)
-	sb.Append(#"<!DOCTYPE html>\#n<html lang="en">\#n<head>\#n"#)
-	sb.Append(#"  <meta charset="utf-8">\#n"#)
-	sb.Append(#"  <meta name="viewport" content="width=device-width, initial-scale=1">\#n"#)
-	sb.Append("  <title>")
-	sb.Append(safeTitle)
+	sb.Append("""
+		<!DOCTYPE html>
+		<html lang="en">
+		<head>
+		  <meta charset="utf-8">
+		  <meta name="viewport" content="width=device-width, initial-scale=1">
+		  <title>
+		""")
+	EscapeHtmlInto(doc.info.title, sb)
 	sb.Append("</title>\n  <style>\n")
 	sb.Append("    body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#F8FAFC;color:#0F172A;margin:0;padding:24px;line-height:1.5}\n")
 	sb.Append("    main{max-width:960px;margin:0 auto}\n")
 	sb.Append("    .card{background:#FFF;border:1px solid #E2E8F0;border-radius:10px;padding:16px 20px;margin:12px 0}\n")
 	sb.Append("    .badge{display:inline-block;padding:2px 8px;border-radius:6px;background:#0EA5E9;color:#FFF;font-family:ui-monospace,monospace;font-size:12px;font-weight:600;text-transform:uppercase;margin-right:8px}\n")
 	sb.Append("    code{font-family:ui-monospace,monospace}\n")
-	sb.Append("  </style>\n</head>\n<body>\n<main>\n")
-	sb.Append(#"  <header class="card">\#n    <h1>"#)
-	sb.Append(safeTitle)
+	sb.Append("""
+		  </style>
+		</head>
+		<body>
+		<main>
+		  <header class="card">
+		    <h1>
+		""")
+	EscapeHtmlInto(doc.info.title, sb)
 	sb.Append(" <small>")
-	sb.Append(safeVersion)
+	EscapeHtmlInto(doc.info.version, sb)
 	sb.Append("</small></h1>\n")
 	if doc.info.summary.Len() > 0 {
 		sb.Append(#"    <p class="summary">"#)
-		sb.Append(EscapeHtml(doc.info.summary))
+		EscapeHtmlInto(doc.info.summary, sb)
 		sb.Append("</p>\n")
 	}
 	if doc.info.description.Len() > 0 {
 		sb.Append(#"    <p class="description">"#)
-		sb.Append(EscapeHtml(doc.info.description))
+		EscapeHtmlInto(doc.info.description, sb)
 		sb.Append("</p>\n")
 	}
 	sb.Append("  </header>\n")
@@ -421,51 +520,44 @@ pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
 		var si: I64 = 0
 		for si < doc.servers.Len() {
 			sb.Append("    <li><code>")
-			sb.Append(EscapeHtml(doc.servers[si].url))
+			EscapeHtmlInto(doc.servers[si].url, sb)
 			sb.Append("</code>")
 			if doc.servers[si].description.Len() > 0 {
 				sb.Append(" &mdash; ")
-				sb.Append(EscapeHtml(doc.servers[si].description))
+				EscapeHtmlInto(doc.servers[si].description, sb)
 			}
 			sb.Append("</li>\n")
 			si += 1
 		}
 		sb.Append("  </ul></section>\n")
 	}
-	let pathKeys: List[String] = []
-	for p, _ in doc.paths {
-		pathKeys.Push(p)
-	}
-	let sortedPaths = SortStringsAsc(pathKeys)
+	let sortedPaths = doc.paths.Keys()
+	SortStringsInPlace(sortedPaths)
 	var pi: I64 = 0
 	for pi < sortedPaths.Len() {
 		let p = sortedPaths[pi]
 		match doc.paths.Get(p) {
 			.Some(item) => {
-				let methodKeys: List[String] = []
-				for m, _ in item.operations {
-					methodKeys.Push(m)
-				}
-				let sortedMethods = SortStringsAsc(methodKeys)
+				let sortedMethods = item.operations.Keys()
+				SortStringsInPlace(sortedMethods)
 				var mi: I64 = 0
 				for mi < sortedMethods.Len() {
 					let m = sortedMethods[mi]
 					match item.operations.Get(m) {
 						.Some(op) => {
-							sb.Append(#"  <section class="card">\#n"#)
-							sb.Append(#"    <div><span class="badge">"#)
-							sb.Append(EscapeHtml(m))
+							sb.Append(#"  <section class="card">\#n    <div><span class="badge">"#)
+							EscapeHtmlInto(m, sb)
 							sb.Append("</span><code>")
-							sb.Append(EscapeHtml(p))
+							EscapeHtmlInto(p, sb)
 							sb.Append("</code></div>\n")
 							if op.summary.Len() > 0 {
 								sb.Append("    <p>")
-								sb.Append(EscapeHtml(op.summary))
+								EscapeHtmlInto(op.summary, sb)
 								sb.Append("</p>\n")
 							}
 							if op.description.Len() > 0 {
 								sb.Append("    <p>")
-								sb.Append(EscapeHtml(op.description))
+								EscapeHtmlInto(op.description, sb)
 								sb.Append("</p>\n")
 							}
 							if op.parameters.Len() > 0 {
@@ -474,24 +566,21 @@ pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
 								for qi < op.parameters.Len() {
 									let param = op.parameters[qi]
 									sb.Append("      <li><code>")
-									sb.Append(EscapeHtml(param.name))
+									EscapeHtmlInto(param.name, sb)
 									sb.Append("</code> (")
-									sb.Append(EscapeHtml(param.location.AsWire()))
+									EscapeHtmlInto(param.location.AsWire(), sb)
 									sb.Append(")")
 									if param.description.Len() > 0 {
 										sb.Append(": ")
-										sb.Append(EscapeHtml(param.description))
+										EscapeHtmlInto(param.description, sb)
 									}
 									sb.Append("</li>\n")
 									qi += 1
 								}
 								sb.Append("    </ul>\n")
 							}
-							let codeKeys: List[String] = []
-							for code, _ in op.responses {
-								codeKeys.Push(code)
-							}
-							let sortedCodes = SortStringsAsc(codeKeys)
+							let sortedCodes = op.responses.Keys()
+							SortStringsInPlace(sortedCodes)
 							sb.Append("    <ul>\n")
 							var ri: I64 = 0
 							for ri < sortedCodes.Len() {
@@ -499,9 +588,9 @@ pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
 								match op.responses.Get(code) {
 									.Some(resp) => {
 										sb.Append("      <li><code>")
-										sb.Append(EscapeHtml(code))
+										EscapeHtmlInto(code, sb)
 										sb.Append("</code>: ")
-										sb.Append(EscapeHtml(resp.description))
+										EscapeHtmlInto(resp.description, sb)
 										sb.Append("</li>\n")
 									}
 									.None => .()
@@ -520,6 +609,15 @@ pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
 		pi += 1
 	}
 	sb.Append("</main>\n</body>\n</html>\n")
+	.Ok(.())
+}
+
+/// Validates and renders a zero-CDN, script-free, XSS-safe standalone HTML documentation page
+/// directly from an `OpenApiDoc`. Every user-controlled text field (title, summary, description,
+/// servers, tags, paths, parameters, and responses) is strictly HTML-escaped.
+pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
+	let sb = StringBuilder.WithCapacity(1024 + doc.paths.Len() * 256)
+	try RenderZeroCdnDocsHtmlInto(doc, sb)
 	.Ok(sb.Build())
 }
 

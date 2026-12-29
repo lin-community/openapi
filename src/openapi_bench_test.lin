@@ -118,3 +118,54 @@ fun BenchValidateDoc(b: ^testing.Bench) {
 	}
 	b.Keep(counter[0])
 }
+
+@Bench
+fun BenchSerializeJsonInto(b: ^testing.Bench) {
+	let docs: List[OpenApiDoc] = [
+		BenchBuildSampleDoc(50, 0), BenchBuildSampleDoc(50, 1), BenchBuildSampleDoc(50, 2),
+		BenchBuildSampleDoc(50, 3),
+	]
+	let sb = StringBuilder.WithCapacity(32768)
+	let counter: List[I64] = [0]
+	b.Iter { =>
+		let idx = counter[0] % docs.Len()
+		sb.Clear()
+		match docs[idx].ToJsonInto(sb) {
+			.Ok(_) => b.Keep(sb.Len())
+			.Err(e) => panic ("BenchSerializeJsonInto failed: " + e.ToString())
+		}
+		counter.Set(0, counter[0] + 1)
+	}
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchRenderHtmlInto(b: ^testing.Bench) {
+	let titles: List[String] = [
+		"Orders API", "Payments & Billing <v2>", #"User Service "Internal""#,
+		"Gateway </script> Safe",
+	]
+	let specs: List[String] = [
+		"/openapi.json",
+		"/api/v1/openapi.json",
+		"https://api.example.com/spec.json",
+		"/docs/schema.json",
+	]
+	let sb = StringBuilder.WithCapacity(4096)
+	let counter: List[I64] = [0]
+	b.Iter { =>
+		let idx = counter[0] % titles.Len()
+		sb.Clear()
+		let opts = SwaggerHtmlOptions{
+			specUrl: specs[idx]
+			title: titles[idx]
+			scriptUrl: "/assets/swagger-ui-bundle.js"
+		}
+		match RenderSwaggerHtmlInto(opts, sb) {
+			.Ok(_) => b.Keep(sb.Len())
+			.Err(e) => panic ("BenchRenderHtmlInto failed: " + e.ToString())
+		}
+		counter.Set(0, counter[0] + 1)
+	}
+	b.Keep(counter[0])
+}

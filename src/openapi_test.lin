@@ -648,3 +648,177 @@ fun TestAdversarialSpecValidationAndLimits(t: ^testing.Test) {
 	ExpectOk(t, dBoth.AddOperation("GET", "/both", Operation{ responses: bothRes }), "add both op")
 	ExpectErrKind(t, dBoth.Validate(), "invalid spec", "schema + schemaRef rejected")
 }
+
+@Test
+fun TestStreamingJsonByteParityAndIntoApis(t: ^testing.Test) {
+	var doc = OpenApiDoc.New(#"Parity "API" <v1>"#, "1.2.3")
+	doc.info.summary = "Line1\nLine2\t\"quoted\"\\slash"
+	doc.info.description = "Full parity check"
+	doc.info.termsOfService = "https://example.com/tos"
+	doc.info.contact = .Some(Contact{ name: "Team"; url: "https://example.com"; email: "a@b.c" })
+	doc.info.license = .Some(License{
+		name: "Apache 2.0"
+		identifier: "Apache-2.0"
+		url: "https://apache.org"
+	})
+	ExpectOk(t, doc.AddServer("https://api.example.com", "Prod"), "server1")
+	ExpectOk(t, doc.AddServer("/v1", ""), "server2")
+	ExpectOk(t, doc.AddTag("alpha", "Alpha tag"), "tag1")
+	ExpectOk(t, doc.AddTag("beta", ""), "tag2")
+	ExpectOk(t, doc.AddBearerAuth("jwt"), "jwt")
+	ExpectOk(t, doc.AddApiKeyAuth("apiKey", "X-Key"), "apiKey")
+	ExpectOk(t, doc.AddSecurityScheme(SecurityScheme{ name: "basic"; kind: .HttpBasic; description: "Basic" }), "basic")
+	ExpectOk(t, doc.AddSecurityScheme(SecurityScheme{ name: "oauth"; kind: .OAuth2; description: "OAuth2" }), "oauth")
+	ExpectOk(
+		t,
+		doc.AddSecurityScheme(SecurityScheme{
+			name: "oidc"
+			kind: .OpenIdConnect
+			openIdConnectUrl: "https://auth.example.com/.well-known/openid-configuration"
+		}),
+		"oidc",
+	)
+	doc.security.Push(SecurityRequirement{ name: "jwt"; scopes: ["read", "write"] })
+	doc.security.Push(SecurityRequirement{ name: "apiKey" })
+	ExpectOk(t, doc.AddSchema("User", MakeUserSchema()), "User schema")
+
+	let hdrs: Map[String, Parameter] = [:]
+	hdrs.Set("X-Rate", Parameter.HeaderParam("X-Rate", "Remaining", false, MakeIntSchema()))
+	let res200 = Response{
+		description: "Found\t\"user\""
+		content: [
+			"application/json": MediaType{ schemaRef: "User"; example: .Some(json.Value.Int(42)) },
+		]
+		headers: hdrs
+	}
+	let resMap: Map[String, Response] = [:]
+	resMap.Set("200", res200)
+	resMap.Set("404", Response.Ok("Not Found"))
+
+	ExpectOk(
+		t,
+		doc.AddOperation("GET", "/users/:id", Operation{
+			operationId: "getUser"
+			summary: "Fetch"
+			description: "Fetch by id"
+			tags: ["alpha", "beta"]
+			parameters: [
+				Parameter.PathParam("id", "User ID", MakeIntSchema()),
+				Parameter{
+					name: "verbose"
+					location: .Query
+					description: "Verbose flag"
+					deprecated: true
+					schema: .Some(MakeStringSchema("flag"))
+					example: .Some(json.Value.Bool(true))
+				},
+			]
+			responses: resMap
+			security: [SecurityRequirement{ name: "jwt"; scopes: ["users:read"] }]
+			deprecated: true
+		}),
+		"GET /users/:id",
+	)
+	ExpectOk(
+		t,
+		doc.AddOperation("DELETE", "/users/{id}", Operation{
+			operationId: "deleteUser"
+			parameters: [Parameter.PathParam("id", "User ID", MakeIntSchema())]
+			requestBody: .Some(RequestBody.JsonRef("Reason", true, "User"))
+			responses: ["204": Response.Ok("Deleted")]
+		}),
+		"DELETE /users/{id}",
+	)
+	// Also test PathItem with summary + description + mixed-case manually inserted method key.
+	let manualOps: Map[String, Operation] = [:]
+	manualOps.Set("PATCH", Operation{ operationId: "patchItem"; responses: ["200": Response.Ok("OK")] })
+	manualOps.Set("get", Operation{ operationId: "getItem"; responses: ["200": Response.Ok("OK")] })
+	doc.paths.Set("/items", PathItem{
+		summary: "Item route"
+		description: "Manage items"
+		operations: manualOps
+	})
+
+	// Exact byte-for-byte parity with ToJsonValue().TryStringifyWith(sortKeys: true) for both compact and indent=2!
+	let val = ExpectOk(t, doc.ToJsonValue(), "ToJsonValue")
+	let refCompact = match val.TryStringifyWith(json.StringifyConfig{ sortKeys: true; indent: 0; maxDepth: 144 }) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("ref compact failed: " + e.ToString())
+			""
+		}
+	}
+	let refPretty = match val.TryStringifyWith(json.StringifyConfig{ sortKeys: true; indent: 2; maxDepth: 144 }) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("ref pretty failed: " + e.ToString())
+			""
+		}
+	}
+	let compact = ExpectOk(t, doc.ToJson(), "ToJson")
+	let pretty = ExpectOk(t, doc.ToJsonPretty(2), "ToJsonPretty(2)")
+	t.Equal(compact, refCompact, "streaming compact JSON matches ToJsonValue byte-for-byte")
+	t.Equal(pretty, refPretty, "streaming pretty JSON matches ToJsonValue byte-for-byte")
+
+	// ToJsonInto / ToJsonPrettyInto preserve prefix and match ToJson / ToJsonPretty.
+	let sb = StringBuilder.WithCapacity(256)
+	sb.Append("PREFIX:")
+	ExpectOk(t, doc.ToJsonInto(sb), "ToJsonInto")
+	t.Equal(sb.Build(), "PREFIX:" + compact, "ToJsonInto prefix + output")
+	sb.Clear()
+	ExpectOk(t, doc.ToJsonPrettyInto(2, sb), "ToJsonPrettyInto")
+	t.Equal(sb.Build(), pretty, "ToJsonPrettyInto matches ToJsonPretty")
+
+	// Direct doc.paths mutation resyncs O(1) skeleton cache on subsequent AddOperation.
+	let rawOps: Map[String, Operation] = [:]
+	rawOps.Set("get", Operation{
+		parameters: [Parameter.PathParam("orgId", "Org ID", MakeIntSchema())]
+		responses: ["200": Response.Ok("OK")]
+	})
+	doc.paths.Set("/orgs/{orgId}/members", PathItem{ operations: rawOps })
+	ExpectErrKind(
+		t,
+		doc.AddOperation("GET", "/orgs/{tenantId}/members", Operation{ responses: ["200": Response.Ok("OK")] }),
+		"duplicate operation",
+		"direct doc.paths mutation caught by skeleton resync",
+	)
+
+	// HTML *Into parity + fused HTML-then-JS escaping equivalence on nasty XSS payload.
+	let nasty = #"</script><script>alert("a&b'c/d\e")</script>  "#
+	let htmlSb = StringBuilder.WithCapacity(128)
+	EscapeHtmlInto(nasty, htmlSb)
+	t.Equal(htmlSb.Build(), EscapeHtml(nasty), "EscapeHtmlInto matches EscapeHtml")
+	htmlSb.Clear()
+	EscapeJsStringInto(nasty, htmlSb)
+	t.Equal(htmlSb.Build(), EscapeJsString(nasty), "EscapeJsStringInto matches EscapeJsString")
+
+	let swOpts = SwaggerHtmlOptions{
+		specUrl: "/api/openapi.json?a=1&b=2"
+		title: #"Docs & <"Safe"> 'API' </script>"#
+		scriptUrl: "/assets/swagger.js"
+		cssUrl: "/assets/swagger.css"
+	}
+	let swStr = ExpectOk(t, RenderSwaggerHtmlWith(swOpts), "RenderSwaggerHtmlWith")
+	htmlSb.Clear()
+	ExpectOk(t, RenderSwaggerHtmlInto(swOpts, htmlSb), "RenderSwaggerHtmlInto")
+	t.Equal(htmlSb.Build(), swStr, "RenderSwaggerHtmlInto matches RenderSwaggerHtmlWith")
+	t.Assert(
+		swStr.Contains(EscapeJsString(EscapeHtml(swOpts.title))),
+		"fused HTML-then-JS equals EscapeJsString(EscapeHtml(title))",
+	)
+
+	let scOpts = ScalarHtmlOptions{
+		specUrl: "/api/openapi.json"
+		title: #"Scalar & <"Safe"> 'API' </script>"#
+		scriptUrl: "/assets/scalar.js"
+	}
+	let scStr = ExpectOk(t, RenderScalarHtmlWith(scOpts), "RenderScalarHtmlWith")
+	htmlSb.Clear()
+	ExpectOk(t, RenderScalarHtmlInto(scOpts, htmlSb), "RenderScalarHtmlInto")
+	t.Equal(htmlSb.Build(), scStr, "RenderScalarHtmlInto matches RenderScalarHtmlWith")
+
+	let zcStr = ExpectOk(t, RenderZeroCdnDocsHtml(doc), "RenderZeroCdnDocsHtml")
+	htmlSb.Clear()
+	ExpectOk(t, RenderZeroCdnDocsHtmlInto(doc, htmlSb), "RenderZeroCdnDocsHtmlInto")
+	t.Equal(htmlSb.Build(), zcStr, "RenderZeroCdnDocsHtmlInto matches RenderZeroCdnDocsHtml")
+}
