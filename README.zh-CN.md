@@ -1,8 +1,17 @@
 # openapi
 
+[English](README.md) | 简体中文
+
 纯 Lin 零依赖 OpenAPI 3.1.0 文档构建器：支持类型安全建模、严格校验、确定性 JSON 序列化与防 XSS Swagger UI 页面渲染。
 
-要求 **Lin `>= 0.20.2`**（`github.com/linlang-dev/lin`）。
+要求 **Lin `>=0.22.0`**（`github.com/linlang-dev/lin`）。
+
+## 安装
+
+```toml
+[dependencies]
+"lin-community/openapi" = "0.1.2"
+```
 
 ## 特性
 
@@ -14,7 +23,7 @@
   - 拒绝重复 `(method, path)` 与重复 `operationId`（`DuplicateOperation`）。
   - 校验组件名称（`^[a-zA-Z0-9._-]+$`）、悬空 `#/components/schemas/<name>` `$ref` 与未知安全方案引用。
   - 拒绝非有限浮点数（`NaN`/`Inf`）并精确夹逼 JSON 嵌套深度（`maxJsonDepth`）。
-- **确定性 JSON 输出（`ToJson` / `ToJsonPretty`）**：校验后经 `std.json.TryStringifyWith` 按键字典序输出，与插入顺序无关。
+- **确定性 JSON 输出（`ToJson` / `ToJsonPretty`）**：校验后经 `std.json`（`TryStringifyWith` / `StringifyConfig`）按键字典序输出，与插入顺序无关。`0.1.2` 已迁移至 `std.json.{Value, ParseConfig, StringifyConfig}`，并在校验阶段消除按路径/按操作的 `Map` 分配。
 - **防 XSS Swagger UI HTML（`RenderSwaggerHtml` / `RenderSwaggerHtmlWith`）**：
   - 强拒 `javascript:`、`data:`、`vbscript:`、`file:` 等危险协议、协议相对 URL（`//...`）、反斜杠及控制字节（`\0`、`\r`、`\n`）。
   - 支持离线内网自托管 `scriptUrl` 与可选 `cssUrl`。
@@ -34,15 +43,15 @@ fun BuildSpec() -> String ! openapi.OpenApiError {
 	try doc.AddTag("orders", "订单管理")
 	try doc.AddBearerAuth("bearerAuth")
 
-	let orderProps: Map[String, json.JsonValue] = [:]
-	let idSchema: Map[String, json.JsonValue] = [:]
-	idSchema.Set("type", json.JsonValue.Str("integer"))
-	orderProps.Set("id", json.JsonValue.Obj(idSchema))
+	let orderProps: Map[String, json.Value] = [:]
+	let idSchema: Map[String, json.Value] = [:]
+	idSchema.Set("type", json.Value.Str("integer"))
+	orderProps.Set("id", json.Value.Obj(idSchema))
 
-	let orderSchema: Map[String, json.JsonValue] = [:]
-	orderSchema.Set("type", json.JsonValue.Str("object"))
-	orderSchema.Set("properties", json.JsonValue.Obj(orderProps))
-	try doc.AddSchema("Order", json.JsonValue.Obj(orderSchema))
+	let orderSchema: Map[String, json.Value] = [:]
+	orderSchema.Set("type", json.Value.Str("object"))
+	orderSchema.Set("properties", json.Value.Obj(orderProps))
+	try doc.AddSchema("Order", json.Value.Obj(orderSchema))
 
 	let responses: Map[String, openapi.Response] = [:]
 	responses.Set("200", openapi.Response.JsonRef("Order found", "Order"))
@@ -51,7 +60,7 @@ fun BuildSpec() -> String ! openapi.OpenApiError {
 		operationId: "getOrder"
 		summary: "按 ID 查询订单"
 		tags: ["orders"]
-		parameters: [openapi.Parameter.PathParam("id", "订单 ID", json.JsonValue.Obj(idSchema))]
+		parameters: [openapi.Parameter.PathParam("id", "订单 ID", json.Value.Obj(idSchema))]
 		responses: responses
 		security: [openapi.SecurityRequirement{ name: "bearerAuth" }]
 	}
@@ -75,7 +84,7 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 - `AddSchema(name, jsonSchema) ! OpenApiError`
 - `AddOperation(method, path, op) ! OpenApiError`
 - `Validate() ! OpenApiError`
-- `ToJsonValue() -> json.JsonValue ! OpenApiError`
+- `ToJsonValue() -> json.Value ! OpenApiError`
 - `ToJson() -> String ! OpenApiError`
 - `ToJsonPretty(indent) -> String ! OpenApiError`
 - `RenderSwaggerHtml(specUrl, title, scriptUrl) -> String ! OpenApiError`
@@ -91,7 +100,7 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 
 ## 性能基准（Performance Baselines）
 
-在 **Lin `0.20.2`**（`aarch64-macos`）下执行 `lin bench . --samples 5 --time 300ms` 实测结果：
+历史基线测于 **Lin `0.20.2`**（`aarch64-macos`），命令 `lin bench . --samples 5 --time 300ms`（早于 `0.1.2` 的 `std.json` 迁移与校验阶段分配削减）：
 
 | 基准项 | Median | +/- | Mean | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: |

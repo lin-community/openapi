@@ -1,8 +1,17 @@
 # openapi
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin, zero-dependency OpenAPI 3.1.0 document builder, strict validator, deterministic JSON serializer, and XSS-safe Swagger UI HTML renderer.
 
-Requires **Lin `>= 0.20.2`** (`github.com/linlang-dev/lin`).
+Requires **Lin `>=0.22.0`** (`github.com/linlang-dev/lin`).
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/openapi" = "0.1.2"
+```
 
 ## Features
 
@@ -14,7 +23,7 @@ Requires **Lin `>= 0.20.2`** (`github.com/linlang-dev/lin`).
   - Duplicate `(method, path)` and duplicate `operationId` rejection (`DuplicateOperation`).
   - Component key validation (`^[a-zA-Z0-9._-]+$`), dangling `#/components/schemas/<name>` `$ref` checks, and unknown security scheme checks.
   - Finite-number and exact JSON nesting depth enforcement (`maxJsonDepth`).
-- **Deterministic JSON output (`ToJson` / `ToJsonPretty`)**: validated and serialized with `std.json.TryStringifyWith` using sorted keys at every nesting level.
+- **Deterministic JSON output (`ToJson` / `ToJsonPretty`)**: validated and serialized with `std.json` (`TryStringifyWith` / `StringifyConfig`) using sorted keys at every nesting level. In `0.1.2`, migrated to `std.json.{Value, ParseConfig, StringifyConfig}` and skipped per-path/per-operation `Map` allocations during validation.
 - **XSS-safe Swagger UI HTML (`RenderSwaggerHtml` / `RenderSwaggerHtmlWith`)**:
   - Rejects dangerous URL schemes (`javascript:`, `data:`, `vbscript:`, `file:`), protocol-relative URLs (`//...`), backslashes, and control bytes (`\0`, `\r`, `\n`).
   - Supports offline/intranet self-hosted `scriptUrl` and optional `cssUrl`.
@@ -34,15 +43,15 @@ fun BuildSpec() -> String ! openapi.OpenApiError {
 	try doc.AddTag("orders", "Order management")
 	try doc.AddBearerAuth("bearerAuth")
 
-	let orderProps: Map[String, json.JsonValue] = [:]
-	let idSchema: Map[String, json.JsonValue] = [:]
-	idSchema.Set("type", json.JsonValue.Str("integer"))
-	orderProps.Set("id", json.JsonValue.Obj(idSchema))
+	let orderProps: Map[String, json.Value] = [:]
+	let idSchema: Map[String, json.Value] = [:]
+	idSchema.Set("type", json.Value.Str("integer"))
+	orderProps.Set("id", json.Value.Obj(idSchema))
 
-	let orderSchema: Map[String, json.JsonValue] = [:]
-	orderSchema.Set("type", json.JsonValue.Str("object"))
-	orderSchema.Set("properties", json.JsonValue.Obj(orderProps))
-	try doc.AddSchema("Order", json.JsonValue.Obj(orderSchema))
+	let orderSchema: Map[String, json.Value] = [:]
+	orderSchema.Set("type", json.Value.Str("object"))
+	orderSchema.Set("properties", json.Value.Obj(orderProps))
+	try doc.AddSchema("Order", json.Value.Obj(orderSchema))
 
 	let responses: Map[String, openapi.Response] = [:]
 	responses.Set("200", openapi.Response.JsonRef("Order found", "Order"))
@@ -51,7 +60,7 @@ fun BuildSpec() -> String ! openapi.OpenApiError {
 		operationId: "getOrder"
 		summary: "Get order by ID"
 		tags: ["orders"]
-		parameters: [openapi.Parameter.PathParam("id", "Order ID", json.JsonValue.Obj(idSchema))]
+		parameters: [openapi.Parameter.PathParam("id", "Order ID", json.Value.Obj(idSchema))]
 		responses: responses
 		security: [openapi.SecurityRequirement{ name: "bearerAuth" }]
 	}
@@ -75,7 +84,7 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 - `AddSchema(name, jsonSchema) ! OpenApiError`
 - `AddOperation(method, path, op) ! OpenApiError`
 - `Validate() ! OpenApiError`
-- `ToJsonValue() -> json.JsonValue ! OpenApiError`
+- `ToJsonValue() -> json.Value ! OpenApiError`
 - `ToJson() -> String ! OpenApiError`
 - `ToJsonPretty(indent) -> String ! OpenApiError`
 - `RenderSwaggerHtml(specUrl, title, scriptUrl) -> String ! OpenApiError`
@@ -91,7 +100,7 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 
 ## Performance Baselines
 
-Measured with `lin bench . --samples 5 --time 300ms` on **Lin `0.20.2`** (`aarch64-macos`):
+Historical baseline measured with `lin bench . --samples 5 --time 300ms` on **Lin `0.20.2`** (`aarch64-macos`), prior to `0.1.2` `std.json` migration and validation allocation reductions:
 
 | Benchmark | Median | +/- | Mean | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: |
