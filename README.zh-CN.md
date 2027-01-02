@@ -10,7 +10,7 @@
 
 ```toml
 [dependencies]
-"lin-community/openapi" = "0.1.4"
+"lin-community/openapi" = "0.1.6"
 ```
 
 ## 特性
@@ -101,16 +101,16 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 
 ## 性能基准（Performance Baselines）
 
-测于官方 **Lin `0.22.0-rc.1`**（`aarch64-macos`，`lin bench --opt speed --samples 5 --time 200ms`）：
+测于官方 **Lin `0.22.0`**（`aarch64-macos`，`lin bench --opt speed --time 100ms --samples 3`）：
 
-| 基准项 | `0.1.3` 中位数 | `0.1.4` 中位数 | 加速比 | `0.1.4` B/op | `0.1.4` allocs/op |
+| 基准项 | `0.1.5` 中位数 | `0.1.6` 中位数 | 变化 | `0.1.6` B/op | `0.1.6` allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `BenchBuild100Paths` | 1.4 ms (483.8 KB / 7,174a) | 274.1 us | **5.11×** | 325.4 KB | 1,982 |
-| `BenchSerializeJson`（50 路径，含校验与排序输出） | 884.0 us (527.5 KB / 3,750a) | 219.2 us | **4.03×** | 59.1 KB | 88 |
-| `BenchSerializeJsonInto`（50 路径，复用 `StringBuilder`） | — | 216.1 us | **4.09×** | 10.0 KB | 86 |
-| `BenchRenderHtml` | 2.0 us (8.2 KB / 4a) | 1.9 us | **1.05×** | 4.5 KB | 2 |
-| `BenchRenderHtmlInto`（复用 `StringBuilder`） | — | 900.7 ns | **2.22×** | 0 B | 0 |
-| `BenchValidateDoc`（100 路径） | 252.8 us (68.6 KB / 928a) | 175.9 us | **1.44×** | 15.6 KB | 129 |
+| `BenchBuild100Paths` | 345.0 us | 260.2 us | **-24.6%** | 325.7 KB | 1,984 |
+| `BenchSerializeJson`（50 路径，含校验与排序输出） | 243.9 us | 186.5 us | **-23.6%** | 27.6 KB | 31 |
+| `BenchSerializeJsonInto`（50 路径，复用 `StringBuilder`） | 243.0 us | 176.4 us | **-27.4%** | 7.4 KB | 29 |
+| `BenchRenderHtml` | 1.9 us | 1.7 us | **-15.1%** | 4.6 KB | 2 |
+| `BenchRenderHtmlInto`（复用 `StringBuilder`） | 1.1 us | 742.2 ns | **-30.5%** | 0 B | 0 |
+| `BenchValidateDoc`（100 路径） | 192.9 us | 138.3 us | **-28.3%** | 10.7 KB | 29 |
 
 ## 已知限制（Known Limitations）
 
@@ -125,10 +125,11 @@ fun BuildDocsPage() -> String ! openapi.OpenApiError {
 
 ```bash
 lin fmt --check .
-lin check --deny-warnings .
+lin check --deny-warnings --include-tests .
 lin test --no-cache -v .
+lin test --no-cache --opt speed -v .
 lin test --no-cache --race -v .
-lin bench . --samples 5 --time 300ms
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
 ## 许可证

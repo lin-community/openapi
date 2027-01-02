@@ -1,0 +1,328 @@
+//! Strict OpenAPI 3.1.0 path, operation, and full-document validation.
+
+import std.json
+
+/// Scans a path template into `pSpans` (`[start0, end0, start1, end1, ...]`) and returns its 64-bit skeleton hash.
+fun ScanPathTemplateForValidate(path: String, pSpans: List[I64]) -> U64 ! OpenApiError {
+	pSpans.Clear()
+	let pBytes = path.Bytes()
+	let pLen = pBytes.Len()
+	if pLen == 0 || pBytes[0] != b'/' {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must start with '/': " + path))
+	}
+	var h: U64 = 14695981039346656037u64
+	var scan: I64 = 0
+	for scan < pLen {
+		let b = pBytes[scan]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+		}
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(OpenApiError.New(.InvalidSpec, "path contains invalid character: " + path))
+		}
+		if b == b'}' {
+			return .Err(OpenApiError.New(.InvalidSpec, "unmatched '}' in path template: " + path))
+		}
+		if b != b'{' {
+			h = (h ^ (b as U64)) * 1099511628211u64
+			scan += 1
+			continue
+		}
+		let start = scan + 1
+		let j = try ScanBraceParamEnd(path, pBytes, start)
+		h = (h ^ (b'{' as U64)) * 1099511628211u64
+		h = (h ^ (b'}' as U64)) * 1099511628211u64
+		let spanLen = pSpans.Len()
+		var k: I64 = 0
+		for k < spanLen {
+			if ByteSlicesEqual(pBytes, pSpans[k], pSpans[k + 1], start, j) {
+				let paramName = path.Slice(start, j)
+				return .Err(OpenApiError.New(.InvalidSpec, "duplicate path parameter '{" + paramName + "}' in template: " + path))
+			}
+			k += 2
+		}
+		pSpans.Push(start)
+		pSpans.Push(j)
+		scan = j + 1
+	}
+	.Ok(h)
+}
+
+@Inline
+fun FindSpanIndex(pBytes: Slice[U8], pSpans: List[I64], tplCount: I64, name: String) -> I64 {
+	var tk: I64 = 0
+	for tk < tplCount {
+		if SliceEqualsString(pBytes, pSpans[tk * 2], pSpans[tk * 2 + 1], name) {
+			return tk
+		}
+		tk += 1
+	}
+	-1
+}
+
+fun ValidateOperationParamsFast(
+	params: List[Parameter],
+	method: String,
+	path: String,
+	pBytes: Slice[U8],
+	pSpans: List[I64],
+	maxDepth: I64,
+	schemas: Map[String, json.Value],
+) -> Unit ! OpenApiError {
+	let paramCount = params.Len()
+	let tplCount = pSpans.Len() / 2
+	var matchedMask: U64 = 0u64
+	var pi: I64 = 0
+	for pi < paramCount {
+		let p = params[pi]
+		try ValidateParameter(p, maxDepth, schemas)
+		var prev: I64 = 0
+		for prev < pi {
+			let q = params[prev]
+			if q.location == p.location && q.name == p.name {
+				return .Err(OpenApiError.New(
+					.InvalidSpec,
+					"duplicate parameter '" + p.name + "' in " + p.location.AsWire() + " on " + method + " " + path,
+				))
+			}
+			prev += 1
+		}
+		if p.location == .Path {
+			let tk = FindSpanIndex(pBytes, pSpans, tplCount, p.name)
+			if tk < 0 {
+				return .Err(OpenApiError.New(
+					.InvalidSpec,
+					"undeclared path parameter '" + p.name + "' not present in template " + path,
+				))
+			}
+			matchedMask = matchedMask | (1u64 << (tk as U64))
+		}
+		pi += 1
+	}
+	let fullMask = if tplCount == 0 {
+		0u64
+	} else {
+		(1u64 << (tplCount as U64)) - 1u64
+	}
+	if matchedMask != fullMask {
+		var mi: I64 = 0
+		for mi < tplCount {
+			if (matchedMask & (1u64 << (mi as U64))) == 0u64 {
+				let needed = path.Slice(pSpans[mi * 2], pSpans[mi * 2 + 1])
+				return .Err(OpenApiError.New(.InvalidSpec, "missing path parameter '{" + needed + "}' on " + method + " " + path))
+			}
+			mi += 1
+		}
+	}
+	.Ok(.())
+}
+
+fun ValidateOperationParamsGeneral(
+	params: List[Parameter],
+	method: String,
+	path: String,
+	pBytes: Slice[U8],
+	pSpans: List[I64],
+	maxDepth: I64,
+	schemas: Map[String, json.Value],
+) -> Unit ! OpenApiError {
+	let paramCount = params.Len()
+	let spanLen = pSpans.Len()
+	let seenParams: Map[String, Bool] = [:]
+	var pi: I64 = 0
+	for pi < paramCount {
+		let p = params[pi]
+		try ValidateParameter(p, maxDepth, schemas)
+		let pKey = p.location.AsWire() + ":" + p.name
+		if seenParams.Has(pKey) {
+			return .Err(OpenApiError.New(
+				.InvalidSpec,
+				"duplicate parameter '" + p.name + "' in " + p.location.AsWire() + " on " + method + " " + path,
+			))
+		}
+		seenParams.Set(pKey, true)
+		if p.location == .Path {
+			var found = false
+			var sk: I64 = 0
+			for sk < spanLen {
+				if SliceEqualsString(pBytes, pSpans[sk], pSpans[sk + 1], p.name) {
+					found = true
+					break
+				}
+				sk += 2
+			}
+			if !found {
+				return .Err(OpenApiError.New(
+					.InvalidSpec,
+					"undeclared path parameter '" + p.name + "' not present in template " + path,
+				))
+			}
+		}
+		pi += 1
+	}
+	var sk: I64 = 0
+	for sk < spanLen {
+		let needed = path.Slice(pSpans[sk], pSpans[sk + 1])
+		if !seenParams.Has("path:" + needed) {
+			return .Err(OpenApiError.New(.InvalidSpec, "missing path parameter '{" + needed + "}' on " + method + " " + path))
+		}
+		sk += 2
+	}
+	.Ok(.())
+}
+
+fun ValidateOperationEntry(
+	method: String,
+	path: String,
+	pBytes: Slice[U8],
+	pSpans: List[I64],
+	op: Operation,
+	maxParams: I64,
+	maxDepth: I64,
+	schemas: Map[String, json.Value],
+	securitySchemes: Map[String, SecurityScheme],
+	seenOpIds: Map[String, Bool],
+) -> Unit ! OpenApiError {
+	_ = try NormalizeHttpMethod(method)
+	if op.operationId.Len() > 0 {
+		if HasControlByte(op.operationId) {
+			return .Err(OpenApiError.New(.InvalidSpec, "operationId must not contain control characters"))
+		}
+		if seenOpIds.Has(op.operationId) {
+			return .Err(OpenApiError.New(.DuplicateOperation, "duplicate operationId: " + op.operationId))
+		}
+		seenOpIds.Set(op.operationId, true)
+	}
+	if op.responses.Len() == 0 {
+		return .Err(OpenApiError.New(.InvalidSpec, "operation must define at least one response: " + method + " " + path))
+	}
+	let paramCount = op.parameters.Len()
+	if paramCount > maxParams {
+		return .Err(OpenApiError.New(.LimitExceeded, "operation parameter count exceeds maxParamsPerOperation"))
+	}
+	if paramCount <= 16 && pSpans.Len() <= 128 {
+		try ValidateOperationParamsFast(op.parameters, method, path, pBytes, pSpans, maxDepth, schemas)
+	} else {
+		try ValidateOperationParamsGeneral(op.parameters, method, path, pBytes, pSpans, maxDepth, schemas)
+	}
+	match op.requestBody {
+		.Some(rb) => {
+			for _, mt in rb.content {
+				try ValidateMediaType(mt, maxDepth, schemas)
+			}
+		}
+		.None => .()
+	}
+	for statusCode, resp in op.responses {
+		if statusCode.Len() == 0 || HasControlByte(statusCode) {
+			return .Err(OpenApiError.New(.InvalidSpec, "invalid response status code on " + method + " " + path))
+		}
+		for _, hParam in resp.headers {
+			try ValidateParameter(hParam, maxDepth, schemas)
+		}
+		for _, mt in resp.content {
+			try ValidateMediaType(mt, maxDepth, schemas)
+		}
+	}
+	var si: I64 = 0
+	for si < op.security.Len() {
+		let req = op.security[si]
+		if !securitySchemes.Has(req.name) {
+			return .Err(OpenApiError.New(.InvalidSpec, "unknown security scheme '" + req.name + "' on " + method + " " + path))
+		}
+		si += 1
+	}
+	.Ok(.())
+}
+
+fun CheckSkeletonCollision(
+	path: String,
+	skelHash: U64,
+	seenSkelHashes: Map[U64, String],
+	seenSkelOverflow: Map[String, String],
+) -> Unit ! OpenApiError {
+	let otherPath = match seenSkelHashes.Get(skelHash) {
+		.None => {
+			seenSkelHashes.Set(skelHash, path)
+			return .Ok(.())
+		}
+		.Some(p) => p
+	}
+	if otherPath.Len() == 0 {
+		let skel = PathTemplateSkeleton(path)
+		match seenSkelOverflow.Get(skel) {
+			.Some(existing) => {
+				if existing != path {
+					return .Err(OpenApiError.New(
+						.DuplicateOperation,
+						"conflicting templated path '" + path + "' collides with '" + existing + "'",
+					))
+				}
+			}
+			.None => seenSkelOverflow.Set(skel, path)
+		}
+		return .Ok(.())
+	}
+	if otherPath == path {
+		return .Ok(.())
+	}
+	if SamePathSkeleton(otherPath, path) {
+		return .Err(OpenApiError.New(
+			.DuplicateOperation,
+			"conflicting templated path '" + path + "' collides with '" + otherPath + "'",
+		))
+	}
+	seenSkelOverflow.Set(PathTemplateSkeleton(otherPath), otherPath)
+	seenSkelOverflow.Set(PathTemplateSkeleton(path), path)
+	seenSkelHashes.Set(skelHash, "")
+	.Ok(.())
+}
+
+def OpenApiDoc {
+	/// Validates the entire OpenAPI 3.1.0 document, including limits, path parameters,
+	/// duplicate operation IDs, `$ref` targets, security schemes, and JSON nesting depth.
+	pub fun Validate(self) -> Unit ! OpenApiError {
+		try ValidateLimits(self.limits)
+		if self.openapi != "3.1.0" {
+			return .Err(OpenApiError.New(.InvalidSpec, "openapi version must be '3.1.0'"))
+		}
+		try ValidateInfo(self.info, self.limits)
+		try ValidateServersTagsComponents(self)
+		if self.paths.Len() > self.limits.maxPaths {
+			return .Err(OpenApiError.New(.LimitExceeded, "path count exceeds maxPaths"))
+		}
+		let seenOpIds: Map[String, Bool] = [:]
+		let seenSkelHashes: Map[U64, String] = [:]
+		let seenSkelOverflow: Map[String, String] = [:]
+		let pSpans = List[I64].WithCapacity(32)
+		let maxParams = self.limits.maxParamsPerOperation
+		let maxDepth = self.limits.maxJsonDepth
+		let schemas = self.components.schemas
+		let securitySchemes = self.components.securitySchemes
+		for path, item in self.paths {
+			let skelHash = try ScanPathTemplateForValidate(path, pSpans)
+			if pSpans.Len() > 0 {
+				try CheckSkeletonCollision(path, skelHash, seenSkelHashes, seenSkelOverflow)
+			}
+			if item.operations.Len() > self.limits.maxOperationsPerPath {
+				return .Err(OpenApiError.New(.LimitExceeded, "operations per path exceeds maxOperationsPerPath"))
+			}
+			let pBytes = path.Bytes()
+			for method, op in item.operations {
+				try ValidateOperationEntry(
+					method,
+					path,
+					pBytes,
+					pSpans,
+					op,
+					maxParams,
+					maxDepth,
+					schemas,
+					securitySchemes,
+					seenOpIds,
+				)
+			}
+		}
+		.Ok(.())
+	}
+}

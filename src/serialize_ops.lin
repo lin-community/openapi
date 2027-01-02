@@ -1,0 +1,310 @@
+//! Key-sorted streaming JSON writers for OpenAPI responses, request bodies, and operations.
+
+fun WriteResponseHeadersJson(
+	sb: StringBuilder,
+	headers: Map[String, Parameter],
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	sb.AppendByte(b'{')
+	if headers.Len() == 1 {
+		for hName, hParam in headers {
+			WriteKeyPrefix(sb, true, depth + 1, indent, hName)
+			try WriteParameterJson(sb, hParam, indent, depth + 1, maxDepth)
+		}
+	} else {
+		let hKeys = headers.Keys()
+		SortStringsInPlace(hKeys)
+		var hi: I64 = 0
+		for hi < hKeys.Len() {
+			let hName = hKeys[hi]
+			match headers.Get(hName) {
+				.Some(hParam) => {
+					WriteKeyPrefix(sb, hi == 0, depth + 1, indent, hName)
+					try WriteParameterJson(sb, hParam, indent, depth + 1, maxDepth)
+				}
+				.None => .()
+			}
+			hi += 1
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteResponseJson(
+	sb: StringBuilder,
+	resp: Response,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Sorted keys: "content", "description", "headers".
+	sb.AppendByte(b'{')
+	var first = true
+	if resp.content.Len() > 0 {
+		if indent == 0 {
+			sb.Append(#""content":"#)
+		} else {
+			WritePrettyKey(sb, true, depth + 1, indent, "content")
+		}
+		first = false
+		try WriteContentMapJson(sb, resp.content, indent, depth + 1, maxDepth)
+	}
+	if indent == 0 {
+		sb.Append(if first {
+			#""description":"#
+		} else {
+			#","description":"#
+		})
+	} else {
+		WritePrettyKey(sb, first, depth + 1, indent, "description")
+	}
+	WriteJsonString(sb, resp.description)
+	if resp.headers.Len() > 0 {
+		if indent == 0 {
+			sb.Append(#","headers":"#)
+		} else {
+			WritePrettyKey(sb, false, depth + 1, indent, "headers")
+		}
+		try WriteResponseHeadersJson(sb, resp.headers, indent, depth + 1, maxDepth)
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteOperationResponsesJson(
+	sb: StringBuilder,
+	responses: Map[String, Response],
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	sb.AppendByte(b'{')
+	let rLen = responses.Len()
+	if rLen == 0 {
+		sb.AppendByte(b'}')
+		return .Ok(.())
+	}
+	if rLen == 1 {
+		for code, resp in responses {
+			WriteKeyPrefix(sb, true, depth + 1, indent, code)
+			try WriteResponseJson(sb, resp, indent, depth + 1, maxDepth)
+		}
+	} else {
+		let codes = responses.Keys()
+		SortStringsInPlace(codes)
+		var ri: I64 = 0
+		for ri < codes.Len() {
+			let code = codes[ri]
+			match responses.Get(code) {
+				.Some(resp) => {
+					WriteKeyPrefix(sb, ri == 0, depth + 1, indent, code)
+					try WriteResponseJson(sb, resp, indent, depth + 1, maxDepth)
+				}
+				.None => .()
+			}
+			ri += 1
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteRequestBodyJson(
+	sb: StringBuilder,
+	rb: RequestBody,
+	first: Bool,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	if indent == 0 {
+		sb.Append(if first {
+			#""requestBody":{"content":"#
+		} else {
+			#","requestBody":{"content":"#
+		})
+	} else {
+		WritePrettyKey(sb, first, depth + 1, indent, "requestBody")
+		sb.AppendByte(b'{')
+		WritePrettyKey(sb, true, depth + 2, indent, "content")
+	}
+	try WriteContentMapJson(sb, rb.content, indent, depth + 2, maxDepth)
+	if rb.description.Len() > 0 {
+		if indent == 0 {
+			sb.Append(#","description":"#)
+		} else {
+			WritePrettyKey(sb, false, depth + 2, indent, "description")
+		}
+		WriteJsonString(sb, rb.description)
+	}
+	if rb.required {
+		if indent == 0 {
+			sb.Append(#","required":true"#)
+		} else {
+			WritePrettyKey(sb, false, depth + 2, indent, "required")
+			sb.Append("true")
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth + 1, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteOperationJson(
+	sb: StringBuilder,
+	op: Operation,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Sorted keys: "deprecated", "description", "operationId", "parameters", "requestBody", "responses", "security", "summary", "tags".
+	sb.AppendByte(b'{')
+	var first = true
+	if op.deprecated {
+		if indent == 0 {
+			sb.Append(#""deprecated":true"#)
+		} else {
+			WritePrettyKey(sb, true, depth + 1, indent, "deprecated")
+			sb.Append("true")
+		}
+		first = false
+	}
+	if op.description.Len() > 0 {
+		if indent == 0 {
+			sb.Append(if first {
+				#""description":"#
+			} else {
+				#","description":"#
+			})
+		} else {
+			WritePrettyKey(sb, first, depth + 1, indent, "description")
+		}
+		first = false
+		WriteJsonString(sb, op.description)
+	}
+	if op.operationId.Len() > 0 {
+		if indent == 0 {
+			sb.Append(if first {
+				#""operationId":"#
+			} else {
+				#","operationId":"#
+			})
+		} else {
+			WritePrettyKey(sb, first, depth + 1, indent, "operationId")
+		}
+		first = false
+		WriteJsonString(sb, op.operationId)
+	}
+	if op.parameters.Len() > 0 {
+		if indent == 0 {
+			sb.Append(if first {
+				#""parameters":["#
+			} else {
+				#","parameters":["#
+			})
+		} else {
+			WritePrettyKey(sb, first, depth + 1, indent, "parameters")
+			sb.AppendByte(b'[')
+		}
+		first = false
+		var i: I64 = 0
+		for i < op.parameters.Len() {
+			if i > 0 {
+				sb.AppendByte(b',')
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 2, indent)
+			}
+			try WriteParameterJson(sb, op.parameters[i], indent, depth + 2, maxDepth)
+			i += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+		sb.AppendByte(b']')
+	}
+	match op.requestBody {
+		.Some(rb) => {
+			try WriteRequestBodyJson(sb, rb, first, indent, depth, maxDepth)
+			first = false
+		}
+		.None => .()
+	}
+	if indent == 0 {
+		sb.Append(if first {
+			#""responses":"#
+		} else {
+			#","responses":"#
+		})
+	} else {
+		WritePrettyKey(sb, first, depth + 1, indent, "responses")
+	}
+	try WriteOperationResponsesJson(sb, op.responses, indent, depth + 1, maxDepth)
+	if op.security.Len() > 0 {
+		if indent == 0 {
+			sb.Append(#","security":"#)
+		} else {
+			WritePrettyKey(sb, false, depth + 1, indent, "security")
+		}
+		WriteSecurityReqsJson(sb, op.security, indent, depth + 1)
+	}
+	if op.summary.Len() > 0 {
+		if indent == 0 {
+			sb.Append(#","summary":"#)
+		} else {
+			WritePrettyKey(sb, false, depth + 1, indent, "summary")
+		}
+		WriteJsonString(sb, op.summary)
+	}
+	if op.tags.Len() > 0 {
+		if indent == 0 {
+			sb.Append(#","tags":["#)
+		} else {
+			WritePrettyKey(sb, false, depth + 1, indent, "tags")
+			sb.AppendByte(b'[')
+		}
+		var ti: I64 = 0
+		for ti < op.tags.Len() {
+			if ti > 0 {
+				sb.AppendByte(b',')
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 2, indent)
+			}
+			WriteJsonString(sb, op.tags[ti])
+			ti += 1
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+		sb.AppendByte(b']')
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}

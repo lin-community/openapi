@@ -1,0 +1,277 @@
+//! Low-level deterministic JSON writer primitives and key-sorted `json.Value` streaming.
+
+import core.math
+import std.json
+
+const INDENT_SPACES: String = "                                "
+
+fun SortStringsInPlace(xs: List[String]) {
+	let n = xs.Len()
+	if n <= 1 {
+		return
+	}
+	var gap: I64 = 1
+	for gap < n / 3 {
+		gap = gap * 3 + 1
+	}
+	for gap >= 1 {
+		var i = gap
+		for i < n {
+			let cur = xs[i]
+			var j = i
+			for j >= gap && xs[j - gap] > cur {
+				xs.Set(j, xs[j - gap])
+				j -= gap
+			}
+			xs.Set(j, cur)
+			i += 1
+		}
+		gap = gap / 3
+	}
+}
+
+@Inline
+fun WriteJsonIndent(sb: StringBuilder, depth: I64, indent: I64) {
+	if indent <= 0 {
+		return
+	}
+	var rem = depth * indent
+	let pad = INDENT_SPACES.Bytes()
+	for rem >= 32 {
+		sb.Append(INDENT_SPACES)
+		rem -= 32
+	}
+	if rem > 0 {
+		sb.AppendSlice(pad[0..rem])
+	}
+}
+
+/// Appends RFC 8259 JSON-escaped string contents (without enclosing quotes), bulk-copying clean runs.
+fun WriteJsonEscapedContents(sb: StringBuilder, s: String) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b == b'"' || b == b'\\' || b < 0x20u8 {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if b == 0x08u8 {
+				sb.Append("\\b")
+			} else if b == 0x0Cu8 {
+				sb.Append("\\f")
+			} else {
+				let hex = "0123456789abcdef"
+				let hi = ((b as I64) >> 4) & 15
+				let lo = (b as I64) & 15
+				sb.Append("\\u00")
+				sb.AppendByte(hex.ByteAt(hi))
+				sb.AppendByte(hex.ByteAt(lo))
+			}
+			chunkStart = i + 1
+		}
+		i += 1
+	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+}
+
+@Inline
+fun WriteJsonString(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	WriteJsonEscapedContents(sb, s)
+	sb.AppendByte(b'"')
+}
+
+@Inline
+fun WriteKeyPrefix(sb: StringBuilder, first: Bool, depth: I64, indent: I64, key: String) {
+	if !first {
+		sb.AppendByte(b',')
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	WriteJsonString(sb, key)
+	if indent > 0 {
+		sb.Append(": ")
+	} else {
+		sb.AppendByte(b':')
+	}
+}
+
+fun WritePrettyKey(sb: StringBuilder, first: Bool, depth: I64, indent: I64, key: String) {
+	if !first {
+		sb.AppendByte(b',')
+	}
+	sb.AppendByte(b'\n')
+	WriteJsonIndent(sb, depth, indent)
+	sb.AppendByte(b'"')
+	sb.Append(key)
+	sb.Append("\": ")
+}
+
+@Inline
+fun WriteLiteralKeyPrefix(sb: StringBuilder, first: Bool, depth: I64, indent: I64, key: String) {
+	if indent == 0 {
+		if !first {
+			sb.AppendByte(b',')
+		}
+		sb.AppendByte(b'"')
+		sb.Append(key)
+		sb.Append("\":")
+	} else {
+		WritePrettyKey(sb, first, depth, indent, key)
+	}
+}
+
+@Inline
+fun WriteSchemaRefDirect(sb: StringBuilder, name: String, depth: I64, indent: I64) {
+	if indent == 0 {
+		sb.Append(##"{"$ref":"#/components/schemas/"##)
+		WriteJsonEscapedContents(sb, name)
+		sb.Append("\"}")
+	} else {
+		sb.Append("{\n")
+		WriteJsonIndent(sb, depth + 1, indent)
+		sb.Append(##""$ref": "#/components/schemas/"##)
+		WriteJsonEscapedContents(sb, name)
+		sb.Append("\"\n")
+		WriteJsonIndent(sb, depth, indent)
+		sb.AppendByte(b'}')
+	}
+}
+
+fun WriteJsonObjSorted(
+	sb: StringBuilder,
+	entries: Map[String, json.Value],
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	sb.AppendByte(b'{')
+	let n = entries.Len()
+	if n == 0 {
+		sb.AppendByte(b'}')
+		return .Ok(.())
+	}
+	if n == 1 {
+		for k, val in entries {
+			WriteKeyPrefix(sb, true, depth + 1, indent, k)
+			try WriteJsonValueSorted(sb, val, indent, depth + 1, maxDepth)
+		}
+	} else if n == 2 {
+		var k0 = ""
+		var v0 = json.Value.Null
+		var k1 = ""
+		var v1 = json.Value.Null
+		var idx: I64 = 0
+		for k, val in entries {
+			if idx == 0 {
+				k0 = k
+				v0 = val
+			} else {
+				k1 = k
+				v1 = val
+			}
+			idx += 1
+		}
+		if k0 <= k1 {
+			WriteKeyPrefix(sb, true, depth + 1, indent, k0)
+			try WriteJsonValueSorted(sb, v0, indent, depth + 1, maxDepth)
+			WriteKeyPrefix(sb, false, depth + 1, indent, k1)
+			try WriteJsonValueSorted(sb, v1, indent, depth + 1, maxDepth)
+		} else {
+			WriteKeyPrefix(sb, true, depth + 1, indent, k1)
+			try WriteJsonValueSorted(sb, v1, indent, depth + 1, maxDepth)
+			WriteKeyPrefix(sb, false, depth + 1, indent, k0)
+			try WriteJsonValueSorted(sb, v0, indent, depth + 1, maxDepth)
+		}
+	} else {
+		let keys = entries.Keys()
+		SortStringsInPlace(keys)
+		var i: I64 = 0
+		for i < keys.Len() {
+			let k = keys[i]
+			WriteKeyPrefix(sb, i == 0, depth + 1, indent, k)
+			let val = entries.GetOr(k, json.Value.Null)
+			try WriteJsonValueSorted(sb, val, indent, depth + 1, maxDepth)
+			i += 1
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteJsonValueSorted(
+	sb: StringBuilder,
+	v: json.Value,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	match v {
+		.Null => sb.Append("null")
+		.Bool(b) => sb.Append(if b { "true" } else { "false" })
+		.Int(n) => sb.AppendI64(n)
+		.Float(f) => {
+			if !math.IsFinite(f) {
+				return .Err(OpenApiError.New(.InvalidSpec, "cannot serialize non-finite float to JSON"))
+			}
+			sb.AppendF64(f)
+		}
+		.Str(s) => WriteJsonString(sb, s)
+		.Arr(items) => {
+			if depth >= maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON serialization max depth exceeded"))
+			}
+			sb.AppendByte(b'[')
+			let n = items.Len()
+			if n > 0 {
+				var i: I64 = 0
+				for i < n {
+					if i > 0 {
+						sb.AppendByte(b',')
+					}
+					if indent > 0 {
+						sb.AppendByte(b'\n')
+						WriteJsonIndent(sb, depth + 1, indent)
+					}
+					try WriteJsonValueSorted(sb, items[i], indent, depth + 1, maxDepth)
+					i += 1
+				}
+				if indent > 0 {
+					sb.AppendByte(b'\n')
+					WriteJsonIndent(sb, depth, indent)
+				}
+			}
+			sb.AppendByte(b']')
+		}
+		.Obj(entries) => {
+			if depth >= maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON serialization max depth exceeded"))
+			}
+			try WriteJsonObjSorted(sb, entries, indent, depth, maxDepth)
+		}
+	}
+	.Ok(.())
+}

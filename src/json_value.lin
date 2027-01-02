@@ -1,0 +1,308 @@
+//! `std.json.Value` tree conversion for OpenAPI 3.1.0 documents.
+
+import std.json
+
+fun MediaTypeToJson(mt: MediaType) -> json.Value {
+	let obj: Map[String, json.Value] = [:]
+	if mt.schemaRef.Len() > 0 {
+		obj.Set("schema", SchemaRef(mt.schemaRef))
+	} else {
+		match mt.schema {
+			.Some(s) => obj.Set("schema", s)
+			.None => .()
+		}
+	}
+	match mt.example {
+		.Some(ex) => obj.Set("example", ex)
+		.None => .()
+	}
+	json.Value.Obj(obj)
+}
+
+fun ParameterToJson(p: Parameter) -> json.Value {
+	let obj: Map[String, json.Value] = [:]
+	obj.Set("name", json.Value.Str(p.name))
+	obj.Set("in", json.Value.Str(p.location.AsWire()))
+	if p.description.Len() > 0 {
+		obj.Set("description", json.Value.Str(p.description))
+	}
+	if p.required || p.location == .Path {
+		obj.Set("required", json.Value.Bool(true))
+	}
+	if p.deprecated {
+		obj.Set("deprecated", json.Value.Bool(true))
+	}
+	if p.schemaRef.Len() > 0 {
+		obj.Set("schema", SchemaRef(p.schemaRef))
+	} else {
+		match p.schema {
+			.Some(s) => obj.Set("schema", s)
+			.None => .()
+		}
+	}
+	match p.example {
+		.Some(ex) => obj.Set("example", ex)
+		.None => .()
+	}
+	json.Value.Obj(obj)
+}
+
+fun SecurityReqsToJson(reqs: List[SecurityRequirement]) -> json.Value {
+	let arr = List[json.Value].WithCapacity(reqs.Len())
+	var i: I64 = 0
+	for i < reqs.Len() {
+		let req = reqs[i]
+		let scopes = List[json.Value].WithCapacity(req.scopes.Len())
+		var j: I64 = 0
+		for j < req.scopes.Len() {
+			scopes.Push(json.Value.Str(req.scopes[j]))
+			j += 1
+		}
+		let entry: Map[String, json.Value] = [:]
+		entry.Set(req.name, json.Value.Arr(scopes))
+		arr.Push(json.Value.Obj(entry))
+		i += 1
+	}
+	json.Value.Arr(arr)
+}
+
+fun ResponseToJson(resp: Response) -> json.Value {
+	let rObj: Map[String, json.Value] = [:]
+	rObj.Set("description", json.Value.Str(resp.description))
+	if resp.headers.Len() > 0 {
+		let hObj: Map[String, json.Value] = [:]
+		for hName, hParam in resp.headers {
+			hObj.Set(hName, ParameterToJson(hParam))
+		}
+		rObj.Set("headers", json.Value.Obj(hObj))
+	}
+	if resp.content.Len() > 0 {
+		let cObj: Map[String, json.Value] = [:]
+		for mime, mt in resp.content {
+			cObj.Set(mime, MediaTypeToJson(mt))
+		}
+		rObj.Set("content", json.Value.Obj(cObj))
+	}
+	json.Value.Obj(rObj)
+}
+
+fun OperationToJson(op: Operation) -> json.Value {
+	let obj: Map[String, json.Value] = [:]
+	if op.operationId.Len() > 0 {
+		obj.Set("operationId", json.Value.Str(op.operationId))
+	}
+	if op.summary.Len() > 0 {
+		obj.Set("summary", json.Value.Str(op.summary))
+	}
+	if op.description.Len() > 0 {
+		obj.Set("description", json.Value.Str(op.description))
+	}
+	if op.deprecated {
+		obj.Set("deprecated", json.Value.Bool(true))
+	}
+	if op.tags.Len() > 0 {
+		let tags = List[json.Value].WithCapacity(op.tags.Len())
+		var i: I64 = 0
+		for i < op.tags.Len() {
+			tags.Push(json.Value.Str(op.tags[i]))
+			i += 1
+		}
+		obj.Set("tags", json.Value.Arr(tags))
+	}
+	if op.parameters.Len() > 0 {
+		let params = List[json.Value].WithCapacity(op.parameters.Len())
+		var i: I64 = 0
+		for i < op.parameters.Len() {
+			params.Push(ParameterToJson(op.parameters[i]))
+			i += 1
+		}
+		obj.Set("parameters", json.Value.Arr(params))
+	}
+	match op.requestBody {
+		.Some(rb) => {
+			let rbObj: Map[String, json.Value] = [:]
+			if rb.description.Len() > 0 {
+				rbObj.Set("description", json.Value.Str(rb.description))
+			}
+			if rb.required {
+				rbObj.Set("required", json.Value.Bool(true))
+			}
+			let contentObj: Map[String, json.Value] = [:]
+			for mime, mt in rb.content {
+				contentObj.Set(mime, MediaTypeToJson(mt))
+			}
+			rbObj.Set("content", json.Value.Obj(contentObj))
+			obj.Set("requestBody", json.Value.Obj(rbObj))
+		}
+		.None => .()
+	}
+	let resObj: Map[String, json.Value] = [:]
+	for code, resp in op.responses {
+		resObj.Set(code, ResponseToJson(resp))
+	}
+	obj.Set("responses", json.Value.Obj(resObj))
+	if op.security.Len() > 0 {
+		obj.Set("security", SecurityReqsToJson(op.security))
+	}
+	json.Value.Obj(obj)
+}
+
+fun SecuritySchemeToJson(s: SecurityScheme) -> json.Value {
+	let obj: Map[String, json.Value] = [:]
+	if s.description.Len() > 0 {
+		obj.Set("description", json.Value.Str(s.description))
+	}
+	match s.kind {
+		.Bearer => {
+			obj.Set("type", json.Value.Str("http"))
+			obj.Set("scheme", json.Value.Str("bearer"))
+			if s.bearerFormat.Len() > 0 {
+				obj.Set("bearerFormat", json.Value.Str(s.bearerFormat))
+			}
+		}
+		.HttpBasic => {
+			obj.Set("type", json.Value.Str("http"))
+			obj.Set("scheme", json.Value.Str("basic"))
+		}
+		.ApiKey => {
+			obj.Set("type", json.Value.Str("apiKey"))
+			obj.Set("name", json.Value.Str(s.apiKeyName))
+			obj.Set("in", json.Value.Str(s.apiKeyIn.AsWire()))
+		}
+		.OAuth2 => {
+			obj.Set("type", json.Value.Str("oauth2"))
+			let flows: Map[String, json.Value] = [:]
+			obj.Set("flows", json.Value.Obj(flows))
+		}
+		.OpenIdConnect => {
+			obj.Set("type", json.Value.Str("openIdConnect"))
+			obj.Set("openIdConnectUrl", json.Value.Str(s.openIdConnectUrl))
+		}
+	}
+	json.Value.Obj(obj)
+}
+
+fun InfoToJson(info: Info) -> json.Value {
+	let infoObj: Map[String, json.Value] = [:]
+	infoObj.Set("title", json.Value.Str(info.title))
+	infoObj.Set("version", json.Value.Str(info.version))
+	if info.summary.Len() > 0 {
+		infoObj.Set("summary", json.Value.Str(info.summary))
+	}
+	if info.description.Len() > 0 {
+		infoObj.Set("description", json.Value.Str(info.description))
+	}
+	if info.termsOfService.Len() > 0 {
+		infoObj.Set("termsOfService", json.Value.Str(info.termsOfService))
+	}
+	match info.contact {
+		.Some(c) => {
+			let cObj: Map[String, json.Value] = [:]
+			if c.name.Len() > 0 {
+				cObj.Set("name", json.Value.Str(c.name))
+			}
+			if c.url.Len() > 0 {
+				cObj.Set("url", json.Value.Str(c.url))
+			}
+			if c.email.Len() > 0 {
+				cObj.Set("email", json.Value.Str(c.email))
+			}
+			infoObj.Set("contact", json.Value.Obj(cObj))
+		}
+		.None => .()
+	}
+	match info.license {
+		.Some(l) => {
+			let lObj: Map[String, json.Value] = [:]
+			if l.name.Len() > 0 {
+				lObj.Set("name", json.Value.Str(l.name))
+			}
+			if l.identifier.Len() > 0 {
+				lObj.Set("identifier", json.Value.Str(l.identifier))
+			}
+			if l.url.Len() > 0 {
+				lObj.Set("url", json.Value.Str(l.url))
+			}
+			infoObj.Set("license", json.Value.Obj(lObj))
+		}
+		.None => .()
+	}
+	json.Value.Obj(infoObj)
+}
+
+def OpenApiDoc {
+	/// Validates and converts this document into an `std.json.Value`.
+	pub fun ToJsonValue(self) -> json.Value ! OpenApiError {
+		try self.Validate()
+		let root: Map[String, json.Value] = [:]
+		root.Set("openapi", json.Value.Str(self.openapi))
+		root.Set("info", InfoToJson(self.info))
+		if self.servers.Len() > 0 {
+			let srvArr = List[json.Value].WithCapacity(self.servers.Len())
+			var i: I64 = 0
+			for i < self.servers.Len() {
+				let sObj: Map[String, json.Value] = [:]
+				sObj.Set("url", json.Value.Str(self.servers[i].url))
+				if self.servers[i].description.Len() > 0 {
+					sObj.Set("description", json.Value.Str(self.servers[i].description))
+				}
+				srvArr.Push(json.Value.Obj(sObj))
+				i += 1
+			}
+			root.Set("servers", json.Value.Arr(srvArr))
+		}
+		if self.tags.Len() > 0 {
+			let tagArr = List[json.Value].WithCapacity(self.tags.Len())
+			var i: I64 = 0
+			for i < self.tags.Len() {
+				let tObj: Map[String, json.Value] = [:]
+				tObj.Set("name", json.Value.Str(self.tags[i].name))
+				if self.tags[i].description.Len() > 0 {
+					tObj.Set("description", json.Value.Str(self.tags[i].description))
+				}
+				tagArr.Push(json.Value.Obj(tObj))
+				i += 1
+			}
+			root.Set("tags", json.Value.Arr(tagArr))
+		}
+		let pathsObj: Map[String, json.Value] = [:]
+		for path, item in self.paths {
+			let pObj: Map[String, json.Value] = [:]
+			if item.summary.Len() > 0 {
+				pObj.Set("summary", json.Value.Str(item.summary))
+			}
+			if item.description.Len() > 0 {
+				pObj.Set("description", json.Value.Str(item.description))
+			}
+			for method, op in item.operations {
+				pObj.Set(AsciiLower(method), OperationToJson(op))
+			}
+			pathsObj.Set(path, json.Value.Obj(pObj))
+		}
+		root.Set("paths", json.Value.Obj(pathsObj))
+		let hasSchemas = self.components.schemas.Len() > 0
+		let hasSchemes = self.components.securitySchemes.Len() > 0
+		if hasSchemas || hasSchemes {
+			let compObj: Map[String, json.Value] = [:]
+			if hasSchemas {
+				let schemasObj: Map[String, json.Value] = [:]
+				for sName, sVal in self.components.schemas {
+					schemasObj.Set(sName, sVal)
+				}
+				compObj.Set("schemas", json.Value.Obj(schemasObj))
+			}
+			if hasSchemes {
+				let secObj: Map[String, json.Value] = [:]
+				for schName, schVal in self.components.securitySchemes {
+					secObj.Set(schName, SecuritySchemeToJson(schVal))
+				}
+				compObj.Set("securitySchemes", json.Value.Obj(secObj))
+			}
+			root.Set("components", json.Value.Obj(compObj))
+		}
+		if self.security.Len() > 0 {
+			root.Set("security", SecurityReqsToJson(self.security))
+		}
+		.Ok(json.Value.Obj(root))
+	}
+}

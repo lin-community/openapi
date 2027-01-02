@@ -1,0 +1,289 @@
+//! Low-level ASCII, URL, component-key, limit, and HTTP-method validation utilities.
+
+@Inline
+@NoGC
+fun IsAsciiWhitespace(b: U8) -> Bool {
+	b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
+}
+
+@Inline
+@NoGC
+fun HasControlByte(s: String) -> Bool {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+@Inline
+@NoGC
+fun HasNulByte(s: String) -> Bool {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	for i < n {
+		if bytes[i] == 0u8 {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+@Inline
+@NoGC
+fun AsciiLowerByte(b: U8) -> U8 {
+	if b >= b'A' && b <= b'Z' { b + 32u8 } else { b }
+}
+
+fun AsciiLower(s: String) -> String {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var firstUpper: I64 = -1
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b >= b'A' && b <= b'Z' {
+			firstUpper = i
+			break
+		}
+		i += 1
+	}
+	if firstUpper < 0 {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n)
+	if firstUpper > 0 {
+		sb.AppendSlice(bytes[0..firstUpper])
+	}
+	i = firstUpper
+	for i < n {
+		let b = bytes[i]
+		if b >= b'A' && b <= b'Z' {
+			sb.AppendByte(b + 32u8)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun TrimAsciiSpace(s: String) -> String {
+	let bytes = s.Bytes()
+	var lo: I64 = 0
+	var hi: I64 = bytes.Len()
+	for lo < hi && IsAsciiWhitespace(bytes[lo]) {
+		lo += 1
+	}
+	for hi > lo && IsAsciiWhitespace(bytes[hi - 1]) {
+		hi -= 1
+	}
+	if lo == 0 && hi == bytes.Len() {
+		return s
+	}
+	s.Slice(lo, hi)
+}
+
+@Inline
+@NoGC
+fun SliceStartsWithIgnoreCase(bytes: Slice[U8], lo: I64, hi: I64, lowerLit: String) -> Bool {
+	let litLen = lowerLit.Len()
+	if hi - lo < litLen {
+		return false
+	}
+	var i: I64 = 0
+	for i < litLen {
+		if AsciiLowerByte(bytes[lo + i]) != lowerLit.ByteAt(i) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun SliceEqualsIgnoreCase(bytes: Slice[U8], lo: I64, hi: I64, lowerLit: String) -> Bool {
+	if hi - lo != lowerLit.Len() {
+		return false
+	}
+	SliceStartsWithIgnoreCase(bytes, lo, hi, lowerLit)
+}
+
+@Inline
+@NoGC
+fun ByteSlicesEqual(bytes: Slice[U8], aStart: I64, aEnd: I64, bStart: I64, bEnd: I64) -> Bool {
+	let len = aEnd - aStart
+	if len != bEnd - bStart {
+		return false
+	}
+	var i: I64 = 0
+	for i < len {
+		if bytes[aStart + i] != bytes[bStart + i] {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun SliceEqualsString(bytes: Slice[U8], start: I64, end: I64, s: String) -> Bool {
+	let len = end - start
+	if len != s.Len() {
+		return false
+	}
+	let sb = s.Bytes()
+	var i: I64 = 0
+	for i < len {
+		if bytes[start + i] != sb[i] {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun IsValidComponentKeyBytes(bytes: Slice[U8], start: I64, end: I64) -> Bool {
+	let n = end - start
+	if n <= 0 || n > 128 {
+		return false
+	}
+	var i = start
+	for i < end {
+		let b = bytes[i]
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'.' || b == b'-' || b == b'_'
+		if !ok {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun IsValidComponentKey(name: String) -> Bool {
+	let bytes = name.Bytes()
+	IsValidComponentKeyBytes(bytes, 0, bytes.Len())
+}
+
+@Inline
+@NoGC
+fun IsValidColonParamByte(b: U8) -> Bool {
+	(b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-'
+}
+
+@Inline
+fun ValidateLimits(limits: OpenApiLimits) -> Unit ! OpenApiError {
+	if limits.maxPaths < 0 || limits.maxSchemas < 0 || limits.maxOperationsPerPath < 0 ||
+			limits.maxParamsPerOperation < 0 || limits.maxJsonDepth < 1 || limits.maxUrlLen < 1 ||
+			limits.maxTitleLen < 1 || limits.maxTagCount < 0 || limits.maxServerCount < 0 ||
+			limits.maxSecuritySchemes < 0 {
+		return .Err(OpenApiError.New(.LimitExceeded, "OpenApiLimits contains invalid negative or zero bound"))
+	}
+	.Ok(.())
+}
+
+fun ValidateSafeUrl(url: String, allowRelative: Bool, maxLen: I64, label: String) -> Unit ! OpenApiError {
+	let bytes = url.Bytes()
+	let n = bytes.Len()
+	if n == 0 {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must not be empty"))
+	}
+	if n > maxLen {
+		return .Err(OpenApiError.New(.LimitExceeded, label + " exceeds maxUrlLen"))
+	}
+	var lo: I64 = -1
+	var hi: I64 = 0
+	var colonIdx: I64 = -1
+	var stopColonScan = false
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return .Err(OpenApiError.New(.InvalidUrl, label + " must not contain control characters or CRLF"))
+		}
+		if b == b'\\' {
+			return .Err(OpenApiError.New(.InvalidUrl, label + " must not contain backslashes"))
+		}
+		if b != b' ' {
+			if lo < 0 {
+				lo = i
+			}
+			hi = i + 1
+			if !stopColonScan {
+				if b == b':' {
+					colonIdx = i
+					stopColonScan = true
+				} else if b == b'/' || b == b'?' || b == b'#' {
+					stopColonScan = true
+				}
+			}
+		}
+		i += 1
+	}
+	if lo < 0 {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must not be whitespace"))
+	}
+	let tLen = hi - lo
+	if tLen >= 2 && bytes[lo] == b'/' && bytes[lo + 1] == b'/' {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must not use protocol-relative URL"))
+	}
+	if colonIdx >= 0 {
+		let isHttp = SliceEqualsIgnoreCase(bytes, lo, colonIdx, "http")
+		let isHttps = !isHttp && SliceEqualsIgnoreCase(bytes, lo, colonIdx, "https")
+		if !isHttp && !isHttps {
+			let scheme = AsciiLower(url.Slice(lo, colonIdx))
+			return .Err(OpenApiError.New(.InvalidUrl, label + " uses disallowed URL scheme: " + scheme))
+		}
+		if colonIdx + 3 > hi || bytes[colonIdx] != b':' || bytes[colonIdx + 1] != b'/' ||
+				bytes[colonIdx + 2] != b'/' {
+			return .Err(OpenApiError.New(.InvalidUrl, label + " must use http:// or https:// authority syntax"))
+		}
+		return .Ok(.())
+	}
+	if !allowRelative {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " must use http:// or https://"))
+	}
+	let okRel = bytes[lo] == b'/' || (tLen >= 2 && bytes[lo] == b'.' && bytes[lo + 1] == b'/') ||
+		(tLen >= 3 && bytes[lo] == b'.' && bytes[lo + 1] == b'.' && bytes[lo + 2] == b'/')
+	if !okRel {
+		return .Err(OpenApiError.New(.InvalidUrl, label + " relative URL must start with '/', './', or '../'"))
+	}
+	.Ok(.())
+}
+
+@Inline
+fun NormalizeHttpMethod(method: String) -> String ! OpenApiError {
+	// Zero-allocation fast path for canonical lowercase and uppercase HTTP verbs.
+	match method {
+		"get" | "GET" => return .Ok("get")
+		"post" | "POST" => return .Ok("post")
+		"put" | "PUT" => return .Ok("put")
+		"delete" | "DELETE" => return .Ok("delete")
+		"patch" | "PATCH" => return .Ok("patch")
+		"head" | "HEAD" => return .Ok("head")
+		"options" | "OPTIONS" => return .Ok("options")
+		"trace" | "TRACE" => return .Ok("trace")
+		_ => .()
+	}
+	let m = AsciiLower(TrimAsciiSpace(method))
+	if m == "get" || m == "put" || m == "post" || m == "delete" || m == "options" ||
+			m == "head" || m == "patch" || m == "trace" {
+		return .Ok(m)
+	}
+	.Err(OpenApiError.New(.InvalidSpec, "unsupported HTTP method: " + method))
+}

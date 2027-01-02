@@ -1,0 +1,240 @@
+//! JSON value, schema `$ref`, parameter, media type, info, server, tag, and component validators.
+
+import core.math
+import std.json
+
+fun ValidateJsonRefString(refStr: String, schemas: Map[String, json.Value]) -> Unit ! OpenApiError {
+	let rBytes = refStr.Bytes()
+	let rLen = rBytes.Len()
+	if rLen == 0 || HasControlByte(refStr) {
+		return .Err(OpenApiError.New(.InvalidSpec, "invalid empty or control-byte $ref"))
+	}
+	var rLo: I64 = 0
+	var rHi: I64 = rLen
+	for rLo < rHi && IsAsciiWhitespace(rBytes[rLo]) {
+		rLo += 1
+	}
+	for rHi > rLo && IsAsciiWhitespace(rBytes[rHi - 1]) {
+		rHi -= 1
+	}
+	if SliceStartsWithIgnoreCase(rBytes, rLo, rHi, "javascript:") ||
+			SliceStartsWithIgnoreCase(rBytes, rLo, rHi, "data:") ||
+			SliceStartsWithIgnoreCase(rBytes, rLo, rHi, "vbscript:") ||
+			SliceStartsWithIgnoreCase(rBytes, rLo, rHi, "file:") {
+		return .Err(OpenApiError.New(.InvalidSpec, "disallowed scheme in $ref: " + refStr))
+	}
+	let prefix = "#/components/schemas/"
+	if refStr.StartsWith(prefix) {
+		if !IsValidComponentKeyBytes(rBytes, prefix.Len(), rLen) {
+			return .Err(OpenApiError.New(.InvalidSpec, "dangling schema $ref: " + refStr))
+		}
+		let refName = refStr.Slice(prefix.Len(), rLen)
+		if !schemas.Has(refName) {
+			return .Err(OpenApiError.New(.InvalidSpec, "dangling schema $ref: " + refStr))
+		}
+	}
+	.Ok(.())
+}
+
+fun ValidateJsonValue(
+	v: json.Value,
+	depth: I64,
+	maxDepth: I64,
+	schemas: Map[String, json.Value],
+) -> Unit ! OpenApiError {
+	match v {
+		.Null | .Bool(_) | .Int(_) | .Str(_) => .Ok(.())
+		.Float(f) => {
+			if !math.IsFinite(f) {
+				return .Err(OpenApiError.New(.InvalidSpec, "non-finite float in JSON value"))
+			}
+			.Ok(.())
+		}
+		.Arr(items) => {
+			let nextDepth = depth + 1
+			if nextDepth > maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON nesting depth exceeds maxJsonDepth"))
+			}
+			var i: I64 = 0
+			for i < items.Len() {
+				try ValidateJsonValue(items[i], nextDepth, maxDepth, schemas)
+				i += 1
+			}
+			.Ok(.())
+		}
+		.Obj(entries) => {
+			let nextDepth = depth + 1
+			if nextDepth > maxDepth {
+				return .Err(OpenApiError.New(.LimitExceeded, "JSON nesting depth exceeds maxJsonDepth"))
+			}
+			for k, val in entries {
+				if k == "$ref" {
+					match val {
+						.Str(refStr) => try ValidateJsonRefString(refStr, schemas)
+						_ => return .Err(OpenApiError.New(.InvalidSpec, "$ref value must be a string"))
+					}
+				}
+				try ValidateJsonValue(val, nextDepth, maxDepth, schemas)
+			}
+			.Ok(.())
+		}
+	}
+}
+
+@Inline
+fun ValidateSchemaRefName(refName: String, schemas: Map[String, json.Value]) -> Unit ! OpenApiError {
+	if !IsValidComponentKey(refName) {
+		return .Err(OpenApiError.New(.InvalidSpec, "invalid schemaRef name: " + refName))
+	}
+	if !schemas.Has(refName) {
+		return .Err(OpenApiError.New(.InvalidSpec, "dangling schemaRef: #/components/schemas/" + refName))
+	}
+	.Ok(.())
+}
+
+fun ValidateMediaType(mt: MediaType, maxDepth: I64, schemas: Map[String, json.Value]) -> Unit ! OpenApiError {
+	let hasSchema = match mt.schema {
+		.Some(_) => true
+		.None => false
+	}
+	let hasRef = mt.schemaRef.Len() > 0
+	if hasSchema && hasRef {
+		return .Err(OpenApiError.New(.InvalidSpec, "media type must not set both schema and schemaRef"))
+	}
+	if hasRef {
+		try ValidateSchemaRefName(mt.schemaRef, schemas)
+	}
+	match mt.schema {
+		.Some(s) => try ValidateJsonValue(s, 0, maxDepth, schemas)
+		.None => .()
+	}
+	match mt.example {
+		.Some(ex) => try ValidateJsonValue(ex, 0, maxDepth, schemas)
+		.None => .()
+	}
+	.Ok(.())
+}
+
+fun ValidateParameter(p: Parameter, maxDepth: I64, schemas: Map[String, json.Value]) -> Unit ! OpenApiError {
+	if p.name.Len() == 0 || HasControlByte(p.name) {
+		return .Err(OpenApiError.New(.InvalidSpec, "parameter name must be non-empty without control characters"))
+	}
+	if p.location == .Path && !p.required {
+		return .Err(OpenApiError.New(.InvalidSpec, "path parameter '" + p.name + "' must have required = true"))
+	}
+	let hasSchema = match p.schema {
+		.Some(_) => true
+		.None => false
+	}
+	let hasRef = p.schemaRef.Len() > 0
+	if hasSchema && hasRef {
+		return .Err(OpenApiError.New(.InvalidSpec, "parameter '" + p.name + "' must not set both schema and schemaRef"))
+	}
+	if hasRef {
+		try ValidateSchemaRefName(p.schemaRef, schemas)
+	}
+	match p.schema {
+		.Some(s) => try ValidateJsonValue(s, 0, maxDepth, schemas)
+		.None => .()
+	}
+	match p.example {
+		.Some(ex) => try ValidateJsonValue(ex, 0, maxDepth, schemas)
+		.None => .()
+	}
+	.Ok(.())
+}
+
+fun ValidateInfo(info: Info, limits: OpenApiLimits) -> Unit ! OpenApiError {
+	if info.title.Len() == 0 || HasControlByte(info.title) {
+		return .Err(OpenApiError.New(.InvalidSpec, "info.title must be non-empty without control characters"))
+	}
+	if info.title.Len() > limits.maxTitleLen {
+		return .Err(OpenApiError.New(.LimitExceeded, "info.title exceeds maxTitleLen"))
+	}
+	if info.version.Len() == 0 || HasControlByte(info.version) {
+		return .Err(OpenApiError.New(.InvalidSpec, "info.version must be non-empty without control characters"))
+	}
+	if HasNulByte(info.summary) || HasNulByte(info.description) {
+		return .Err(OpenApiError.New(.InvalidSpec, "info summary/description must not contain NUL bytes"))
+	}
+	if info.termsOfService.Len() > 0 {
+		try ValidateSafeUrl(info.termsOfService, false, limits.maxUrlLen, "info.termsOfService")
+	}
+	match info.contact {
+		.Some(c) => {
+			if HasControlByte(c.name) || HasControlByte(c.email) {
+				return .Err(OpenApiError.New(.InvalidSpec, "info.contact fields must not contain control characters"))
+			}
+			if c.url.Len() > 0 {
+				try ValidateSafeUrl(c.url, false, limits.maxUrlLen, "info.contact.url")
+			}
+		}
+		.None => .()
+	}
+	match info.license {
+		.Some(l) => {
+			if HasControlByte(l.name) || HasControlByte(l.identifier) {
+				return .Err(OpenApiError.New(.InvalidSpec, "info.license fields must not contain control characters"))
+			}
+			if l.url.Len() > 0 {
+				try ValidateSafeUrl(l.url, false, limits.maxUrlLen, "info.license.url")
+			}
+		}
+		.None => .()
+	}
+	.Ok(.())
+}
+
+fun ValidateServersTagsComponents(doc: OpenApiDoc) -> Unit ! OpenApiError {
+	if doc.servers.Len() > doc.limits.maxServerCount {
+		return .Err(OpenApiError.New(.LimitExceeded, "server count exceeds maxServerCount"))
+	}
+	var i: I64 = 0
+	for i < doc.servers.Len() {
+		try ValidateSafeUrl(doc.servers[i].url, true, doc.limits.maxUrlLen, "server url")
+		i += 1
+	}
+	if doc.tags.Len() > doc.limits.maxTagCount {
+		return .Err(OpenApiError.New(.LimitExceeded, "tag count exceeds maxTagCount"))
+	}
+	i = 0
+	for i < doc.tags.Len() {
+		let tag = doc.tags[i]
+		if tag.name.Len() == 0 || HasControlByte(tag.name) {
+			return .Err(OpenApiError.New(.InvalidSpec, "tag name must be non-empty without control characters"))
+		}
+		i += 1
+	}
+	if doc.components.schemas.Len() > doc.limits.maxSchemas {
+		return .Err(OpenApiError.New(.LimitExceeded, "schema count exceeds maxSchemas"))
+	}
+	if doc.components.securitySchemes.Len() > doc.limits.maxSecuritySchemes {
+		return .Err(OpenApiError.New(.LimitExceeded, "security scheme count exceeds maxSecuritySchemes"))
+	}
+	for sName, schemaVal in doc.components.schemas {
+		if !IsValidComponentKey(sName) {
+			return .Err(OpenApiError.New(.InvalidSpec, "invalid schema name: " + sName))
+		}
+		try ValidateJsonValue(schemaVal, 0, doc.limits.maxJsonDepth, doc.components.schemas)
+	}
+	for schName, scheme in doc.components.securitySchemes {
+		if !IsValidComponentKey(schName) {
+			return .Err(OpenApiError.New(.InvalidSpec, "invalid security scheme name: " + schName))
+		}
+		if scheme.kind == .ApiKey && (scheme.apiKeyName.Len() == 0 || HasControlByte(scheme.apiKeyName)) {
+			return .Err(OpenApiError.New(.InvalidSpec, "apiKey security scheme requires a valid apiKeyName"))
+		}
+		if scheme.kind == .OpenIdConnect {
+			try ValidateSafeUrl(scheme.openIdConnectUrl, false, doc.limits.maxUrlLen, "openIdConnectUrl")
+		}
+	}
+	i = 0
+	for i < doc.security.Len() {
+		let req = doc.security[i]
+		if !doc.components.securitySchemes.Has(req.name) {
+			return .Err(OpenApiError.New(.InvalidSpec, "unknown global security scheme: " + req.name))
+		}
+		i += 1
+	}
+	.Ok(.())
+}

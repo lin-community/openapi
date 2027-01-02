@@ -1,0 +1,301 @@
+//! OpenAPI 3.1.0 path-template parsing, normalization, and skeleton comparison.
+
+/// Validates a `{...}` path parameter span starting after `'{'`, returning the index of `'}'`.
+fun ScanBraceParamEnd(path: String, bytes: Slice[U8], start: I64) -> I64 ! OpenApiError {
+	let n = bytes.Len()
+	var j = start
+	for j < n && bytes[j] != b'}' {
+		let pb = bytes[j]
+		if pb < 0x20u8 || pb == 0x7Fu8 {
+			return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+		}
+		if pb == b'{' || pb == b'/' || pb == b' ' || pb == b'\t' || pb == b'?' || pb == b'#' {
+			return .Err(OpenApiError.New(.InvalidSpec, "malformed path parameter in template: " + path))
+		}
+		j += 1
+	}
+	if j >= n {
+		return .Err(OpenApiError.New(.InvalidSpec, "unclosed '{' in path template: " + path))
+	}
+	if j == start {
+		return .Err(OpenApiError.New(.InvalidSpec, "empty path parameter '{}' in template: " + path))
+	}
+	.Ok(j)
+}
+
+/// Validates brace path parameters in `path` without allocating when there are at most 16 parameters.
+fun ValidatePathParamsOnly(path: String) -> Unit ! OpenApiError {
+	let bytes = path.Bytes()
+	let n = bytes.Len()
+	if n == 0 || bytes[0] != b'/' {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must start with '/': " + path))
+	}
+	var starts: Array[I64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	var ends: Array[I64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	var count: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+		}
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(OpenApiError.New(.InvalidSpec, "path contains invalid character: " + path))
+		}
+		if b == b'}' {
+			return .Err(OpenApiError.New(.InvalidSpec, "unmatched '}' in path template: " + path))
+		}
+		if b != b'{' {
+			i += 1
+			continue
+		}
+		let start = i + 1
+		let j = try ScanBraceParamEnd(path, bytes, start)
+		if count >= 16 {
+			_ = try ExtractPathParams(path)
+			return .Ok(.())
+		}
+		var k: I64 = 0
+		for k < count {
+			if ByteSlicesEqual(bytes, starts[k], ends[k], start, j) {
+				let paramName = path.Slice(start, j)
+				return .Err(OpenApiError.New(.InvalidSpec, "duplicate path parameter '{" + paramName + "}' in template: " + path))
+			}
+			k += 1
+		}
+		starts[count] = start
+		ends[count] = j
+		count += 1
+		i = j + 1
+	}
+	.Ok(.())
+}
+
+fun RewriteColonPathTemplate(path: String, bytes: Slice[U8]) -> String ! OpenApiError {
+	let n = bytes.Len()
+	let sb = StringBuilder.WithCapacity(n + 8)
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+		}
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(OpenApiError.New(.InvalidSpec, "path contains invalid character: " + path))
+		}
+		if b == b'/' && i + 1 < n && bytes[i + 1] == b':' {
+			sb.AppendSlice(bytes[chunkStart..i + 1])
+			let start = i + 2
+			var j = start
+			for j < n && bytes[j] != b'/' {
+				if !IsValidColonParamByte(bytes[j]) {
+					return .Err(OpenApiError.New(.InvalidSpec, "malformed colon path parameter in template: " + path))
+				}
+				j += 1
+			}
+			if j == start {
+				return .Err(OpenApiError.New(.InvalidSpec, "empty colon path parameter ':' in template: " + path))
+			}
+			sb.AppendByte(b'{')
+			sb.AppendSlice(bytes[start..j])
+			sb.AppendByte(b'}')
+			i = j
+			chunkStart = j
+		} else {
+			i += 1
+		}
+	}
+	if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+	let normalized = sb.Build()
+	try ValidatePathParamsOnly(normalized)
+	.Ok(normalized)
+}
+
+/// Normalizes route path templates by converting colon-prefixed path parameter segments
+/// (e.g. `"/users/:id/posts/:postId"`) into OpenAPI 3.1 brace syntax (`"/users/{id}/posts/{postId}"`),
+/// while preserving custom-method suffixes not at segment start (e.g. `"/v1/items:export"`).
+pub fun NormalizePathTemplate(path: String) -> String ! OpenApiError {
+	let bytes = path.Bytes()
+	let n = bytes.Len()
+	if n == 0 || bytes[0] != b'/' {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must start with '/': " + path))
+	}
+	// Single-pass validation for standard `{param}` paths; falls back to rewrite if `/:` is seen.
+	var starts: Array[I64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	var ends: Array[I64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	var count: I64 = 0
+	var overflow = false
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+		}
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(OpenApiError.New(.InvalidSpec, "path contains invalid character: " + path))
+		}
+		if b == b'/' && i + 1 < n && bytes[i + 1] == b':' {
+			return RewriteColonPathTemplate(path, bytes)
+		}
+		if b == b'}' {
+			return .Err(OpenApiError.New(.InvalidSpec, "unmatched '}' in path template: " + path))
+		}
+		if b != b'{' {
+			i += 1
+			continue
+		}
+		let start = i + 1
+		let j = try ScanBraceParamEnd(path, bytes, start)
+		if count < 16 {
+			var k: I64 = 0
+			for k < count {
+				if ByteSlicesEqual(bytes, starts[k], ends[k], start, j) {
+					let paramName = path.Slice(start, j)
+					return .Err(OpenApiError.New(
+						.InvalidSpec,
+						"duplicate path parameter '{" + paramName + "}' in template: " + path,
+					))
+				}
+				k += 1
+			}
+			starts[count] = start
+			ends[count] = j
+			count += 1
+		} else {
+			overflow = true
+		}
+		i = j + 1
+	}
+	if overflow {
+		_ = try ExtractPathParams(path)
+	}
+	.Ok(path)
+}
+
+fun PathTemplateSkeletonFrom(path: String, firstBrace: I64, sb: StringBuilder) -> String {
+	let bytes = path.Bytes()
+	let n = bytes.Len()
+	sb.Clear()
+	var chunkStart: I64 = 0
+	var i = firstBrace
+	for i < n {
+		if bytes[i] == b'{' {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			sb.Append("{}")
+			i += 1
+			for i < n && bytes[i] != b'}' {
+				i += 1
+			}
+			if i < n {
+				i += 1
+			}
+			chunkStart = i
+		} else {
+			i += 1
+		}
+	}
+	if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+	sb.Build()
+}
+
+fun PathTemplateSkeleton(path: String) -> String {
+	let bytes = path.Bytes()
+	let n = bytes.Len()
+	var firstBrace: I64 = -1
+	var i: I64 = 0
+	for i < n {
+		if bytes[i] == b'{' {
+			firstBrace = i
+			break
+		}
+		i += 1
+	}
+	if firstBrace < 0 {
+		return path
+	}
+	let sb = StringBuilder.WithCapacity(n)
+	PathTemplateSkeletonFrom(path, firstBrace, sb)
+}
+
+@NoGC
+fun SamePathSkeleton(a: String, b: String) -> Bool {
+	let ab = a.Bytes()
+	let bb = b.Bytes()
+	let an = ab.Len()
+	let bn = bb.Len()
+	var ia: I64 = 0
+	var ib: I64 = 0
+	for ia < an && ib < bn {
+		let ca = ab[ia]
+		let cb = bb[ib]
+		if ca != cb {
+			return false
+		}
+		if ca == b'{' {
+			ia += 1
+			for ia < an && ab[ia] != b'}' {
+				ia += 1
+			}
+			if ia < an {
+				ia += 1
+			}
+			ib += 1
+			for ib < bn && bb[ib] != b'}' {
+				ib += 1
+			}
+			if ib < bn {
+				ib += 1
+			}
+		} else {
+			ia += 1
+			ib += 1
+		}
+	}
+	ia == an && ib == bn
+}
+
+fun ExtractPathParams(path: String) -> List[String] ! OpenApiError {
+	let out: List[String] = []
+	let bytes = path.Bytes()
+	let n = bytes.Len()
+	if n == 0 || bytes[0] != b'/' {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must start with '/': " + path))
+	}
+	if HasControlByte(path) {
+		return .Err(OpenApiError.New(.InvalidSpec, "path must not contain control characters"))
+	}
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(OpenApiError.New(.InvalidSpec, "path contains invalid character: " + path))
+		}
+		if b == b'}' {
+			return .Err(OpenApiError.New(.InvalidSpec, "unmatched '}' in path template: " + path))
+		}
+		if b != b'{' {
+			i += 1
+			continue
+		}
+		let start = i + 1
+		let j = try ScanBraceParamEnd(path, bytes, start)
+		let paramName = path.Slice(start, j)
+		var k: I64 = 0
+		for k < out.Len() {
+			if out[k] == paramName {
+				return .Err(OpenApiError.New(.InvalidSpec, "duplicate path parameter '{" + paramName + "}' in template: " + path))
+			}
+			k += 1
+		}
+		out.Push(paramName)
+		i = j + 1
+	}
+	.Ok(out)
+}

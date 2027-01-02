@@ -1,0 +1,318 @@
+//! Key-sorted streaming JSON writers for OpenAPI leaf components (media types, parameters, and security objects).
+
+fun WriteMediaTypeJson(
+	sb: StringBuilder,
+	mt: MediaType,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Sorted keys: "example", "schema".
+	sb.AppendByte(b'{')
+	var first = true
+	match mt.example {
+		.Some(ex) => {
+			if indent == 0 {
+				sb.Append(#""example":"#)
+			} else {
+				WritePrettyKey(sb, true, depth + 1, indent, "example")
+			}
+			first = false
+			try WriteJsonValueSorted(sb, ex, indent, depth + 1, maxDepth)
+		}
+		.None => .()
+	}
+	if mt.schemaRef.Len() > 0 {
+		if indent == 0 {
+			sb.Append(if first { #""schema":"# } else { #","schema":"# })
+		} else {
+			WritePrettyKey(sb, first, depth + 1, indent, "schema")
+		}
+		first = false
+		WriteSchemaRefDirect(sb, mt.schemaRef, depth + 1, indent)
+	} else {
+		match mt.schema {
+			.Some(s) => {
+				if indent == 0 {
+					sb.Append(if first { #""schema":"# } else { #","schema":"# })
+				} else {
+					WritePrettyKey(sb, first, depth + 1, indent, "schema")
+				}
+				first = false
+				try WriteJsonValueSorted(sb, s, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+	}
+	if !first && indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteParameterJson(sb: StringBuilder, p: Parameter, indent: I64, depth: I64, maxDepth: I64) -> Unit ! OpenApiError {
+	// Sorted keys: "deprecated", "description", "example", "in", "name", "required", "schema".
+	sb.AppendByte(b'{')
+	var first = true
+	if p.deprecated {
+		if indent == 0 {
+			sb.Append(#""deprecated":true"#)
+		} else {
+			WritePrettyKey(sb, true, depth + 1, indent, "deprecated")
+			sb.Append("true")
+		}
+		first = false
+	}
+	if p.description.Len() > 0 {
+		if indent == 0 {
+			sb.Append(if first {
+				#""description":"#
+			} else {
+				#","description":"#
+			})
+		} else {
+			WritePrettyKey(sb, first, depth + 1, indent, "description")
+		}
+		first = false
+		WriteJsonString(sb, p.description)
+	}
+	match p.example {
+		.Some(ex) => {
+			if indent == 0 {
+				sb.Append(if first {
+					#""example":"#
+				} else {
+					#","example":"#
+				})
+			} else {
+				WritePrettyKey(sb, first, depth + 1, indent, "example")
+			}
+			first = false
+			try WriteJsonValueSorted(sb, ex, indent, depth + 1, maxDepth)
+		}
+		.None => .()
+	}
+	if indent == 0 {
+		sb.Append(if first { #""in":"# } else { #","in":"# })
+	} else {
+		WritePrettyKey(sb, first, depth + 1, indent, "in")
+	}
+	match p.location {
+		.Query => sb.Append(#""query""#)
+		.Header => sb.Append(#""header""#)
+		.Path => sb.Append(#""path""#)
+		.Cookie => sb.Append(#""cookie""#)
+	}
+	if indent == 0 {
+		sb.Append(#","name":"#)
+	} else {
+		WritePrettyKey(sb, false, depth + 1, indent, "name")
+	}
+	WriteJsonString(sb, p.name)
+	if p.required || p.location == .Path {
+		if indent == 0 {
+			sb.Append(#","required":true"#)
+		} else {
+			WritePrettyKey(sb, false, depth + 1, indent, "required")
+			sb.Append("true")
+		}
+	}
+	if p.schemaRef.Len() > 0 {
+		if indent == 0 {
+			sb.Append(#","schema":"#)
+		} else {
+			WritePrettyKey(sb, false, depth + 1, indent, "schema")
+		}
+		WriteSchemaRefDirect(sb, p.schemaRef, depth + 1, indent)
+	} else {
+		match p.schema {
+			.Some(s) => {
+				if indent == 0 {
+					sb.Append(#","schema":"#)
+				} else {
+					WritePrettyKey(sb, false, depth + 1, indent, "schema")
+				}
+				try WriteJsonValueSorted(sb, s, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteContentMapJson(
+	sb: StringBuilder,
+	content: Map[String, MediaType],
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	sb.AppendByte(b'{')
+	let n = content.Len()
+	if n == 0 {
+		sb.AppendByte(b'}')
+		return .Ok(.())
+	}
+	if n == 1 {
+		for mime, mt in content {
+			WriteKeyPrefix(sb, true, depth + 1, indent, mime)
+			try WriteMediaTypeJson(sb, mt, indent, depth + 1, maxDepth)
+		}
+	} else {
+		let keys = content.Keys()
+		SortStringsInPlace(keys)
+		var i: I64 = 0
+		for i < keys.Len() {
+			let mime = keys[i]
+			match content.Get(mime) {
+				.Some(mt) => {
+					WriteKeyPrefix(sb, i == 0, depth + 1, indent, mime)
+					try WriteMediaTypeJson(sb, mt, indent, depth + 1, maxDepth)
+				}
+				.None => .()
+			}
+			i += 1
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}
+
+fun WriteSecurityReqsJson(sb: StringBuilder, reqs: List[SecurityRequirement], indent: I64, depth: I64) {
+	sb.AppendByte(b'[')
+	let n = reqs.Len()
+	if n == 0 {
+		sb.AppendByte(b']')
+		return
+	}
+	var i: I64 = 0
+	for i < n {
+		if i > 0 {
+			sb.AppendByte(b',')
+		}
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+		let req = reqs[i]
+		sb.AppendByte(b'{')
+		WriteKeyPrefix(sb, true, depth + 2, indent, req.name)
+		sb.AppendByte(b'[')
+		let sn = req.scopes.Len()
+		if sn > 0 {
+			var j: I64 = 0
+			for j < sn {
+				if j > 0 {
+					sb.AppendByte(b',')
+				}
+				if indent > 0 {
+					sb.AppendByte(b'\n')
+					WriteJsonIndent(sb, depth + 3, indent)
+				}
+				WriteJsonString(sb, req.scopes[j])
+				j += 1
+			}
+			if indent > 0 {
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth + 2, indent)
+			}
+		}
+		sb.AppendByte(b']')
+		if indent > 0 {
+			sb.AppendByte(b'\n')
+			WriteJsonIndent(sb, depth + 1, indent)
+		}
+		sb.AppendByte(b'}')
+		i += 1
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b']')
+}
+
+fun WriteSecuritySchemeJson(sb: StringBuilder, s: SecurityScheme, indent: I64, depth: I64) {
+	sb.AppendByte(b'{')
+	var first = true
+	match s.kind {
+		.Bearer => {
+			if s.bearerFormat.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "bearerFormat")
+				first = false
+				WriteJsonString(sb, s.bearerFormat)
+			}
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "scheme")
+			sb.Append(#""bearer""#)
+			WriteLiteralKeyPrefix(sb, false, depth + 1, indent, "type")
+			sb.Append(#""http""#)
+		}
+		.HttpBasic => {
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "scheme")
+			sb.Append(#""basic""#)
+			WriteLiteralKeyPrefix(sb, false, depth + 1, indent, "type")
+			sb.Append(#""http""#)
+		}
+		.ApiKey => {
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "in")
+			WriteJsonString(sb, s.apiKeyIn.AsWire())
+			WriteLiteralKeyPrefix(sb, false, depth + 1, indent, "name")
+			WriteJsonString(sb, s.apiKeyName)
+			WriteLiteralKeyPrefix(sb, false, depth + 1, indent, "type")
+			sb.Append(#""apiKey""#)
+		}
+		.OAuth2 => {
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "flows")
+			sb.Append("{}")
+			WriteLiteralKeyPrefix(sb, false, depth + 1, indent, "type")
+			sb.Append(#""oauth2""#)
+		}
+		.OpenIdConnect => {
+			if s.description.Len() > 0 {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+				first = false
+				WriteJsonString(sb, s.description)
+			}
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "openIdConnectUrl")
+			WriteJsonString(sb, s.openIdConnectUrl)
+			WriteLiteralKeyPrefix(sb, false, depth + 1, indent, "type")
+			sb.Append(#""openIdConnect""#)
+		}
+	}
+	if indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+}

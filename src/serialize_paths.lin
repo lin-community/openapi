@@ -1,0 +1,168 @@
+//! Key-sorted streaming JSON writers for OpenAPI path items.
+
+fun WritePathItemCanonicalOps(
+	sb: StringBuilder,
+	item: PathItem,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Bool ! OpenApiError {
+	// Alphabetical order: delete, description, get, head, options, patch, post, put, summary, trace.
+	var first = true
+	let preSummaryMethods: List[String] = [
+		"delete", "get", "head", "options", "patch", "post", "put",
+	]
+	var mi: I64 = 0
+	for mi < preSummaryMethods.Len() {
+		if mi == 1 && item.description.Len() > 0 {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+			first = false
+			WriteJsonString(sb, item.description)
+		}
+		let m = preSummaryMethods[mi]
+		match item.operations.Get(m) {
+			.Some(op) => {
+				WriteLiteralKeyPrefix(sb, first, depth + 1, indent, m)
+				first = false
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+			}
+			.None => .()
+		}
+		mi += 1
+	}
+	if item.summary.Len() > 0 {
+		WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "summary")
+		first = false
+		WriteJsonString(sb, item.summary)
+	}
+	match item.operations.Get("trace") {
+		.Some(op) => {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "trace")
+			first = false
+			try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+		}
+		.None => .()
+	}
+	.Ok(first)
+}
+
+fun WritePathItemMixedOps(
+	sb: StringBuilder,
+	item: PathItem,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Bool ! OpenApiError {
+	let normOps: Map[String, Operation] = [:]
+	for m, op in item.operations {
+		normOps.Set(AsciiLower(m), op)
+	}
+	let keys: List[String] = []
+	if item.description.Len() > 0 {
+		keys.Push("description")
+	}
+	if item.summary.Len() > 0 {
+		keys.Push("summary")
+	}
+	for m, _ in normOps {
+		keys.Push(m)
+	}
+	SortStringsInPlace(keys)
+	var first = true
+	var ki: I64 = 0
+	for ki < keys.Len() {
+		let k = keys[ki]
+		if k == "description" {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "description")
+			first = false
+			WriteJsonString(sb, item.description)
+		} else if k == "summary" {
+			WriteLiteralKeyPrefix(sb, first, depth + 1, indent, "summary")
+			first = false
+			WriteJsonString(sb, item.summary)
+		} else {
+			match normOps.Get(k) {
+				.Some(op) => {
+					WriteKeyPrefix(sb, first, depth + 1, indent, k)
+					first = false
+					try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+				}
+				.None => .()
+			}
+		}
+		ki += 1
+	}
+	.Ok(first)
+}
+
+fun WritePathItemJson(
+	sb: StringBuilder,
+	item: PathItem,
+	indent: I64,
+	depth: I64,
+	maxDepth: I64,
+) -> Unit ! OpenApiError {
+	// Ultra-fast zero-lookup path for single-method routes without PathItem-level summary/description.
+	if item.operations.Len() == 1 && item.description.Len() == 0 && item.summary.Len() == 0 {
+		for m, op in item.operations {
+			if indent == 0 {
+				match m {
+					"get" | "GET" => sb.Append(#"{"get":"#)
+					"post" | "POST" => sb.Append(#"{"post":"#)
+					"put" | "PUT" => sb.Append(#"{"put":"#)
+					"delete" | "DELETE" => sb.Append(#"{"delete":"#)
+					"patch" | "PATCH" => sb.Append(#"{"patch":"#)
+					"head" | "HEAD" => sb.Append(#"{"head":"#)
+					"options" | "OPTIONS" => sb.Append(#"{"options":"#)
+					"trace" | "TRACE" => sb.Append(#"{"trace":"#)
+					_ => {
+						sb.Append("{\"")
+						sb.Append(AsciiLower(m))
+						sb.Append("\":")
+					}
+				}
+				try WriteOperationJson(sb, op, 0, depth + 1, maxDepth)
+				sb.AppendByte(b'}')
+			} else {
+				sb.AppendByte(b'{')
+				let key = match m {
+					"get" | "GET" => "get"
+					"post" | "POST" => "post"
+					"put" | "PUT" => "put"
+					"delete" | "DELETE" => "delete"
+					"patch" | "PATCH" => "patch"
+					"head" | "HEAD" => "head"
+					"options" | "OPTIONS" => "options"
+					"trace" | "TRACE" => "trace"
+					_ => AsciiLower(m)
+				}
+				WritePrettyKey(sb, true, depth + 1, indent, key)
+				try WriteOperationJson(sb, op, indent, depth + 1, maxDepth)
+				sb.AppendByte(b'\n')
+				WriteJsonIndent(sb, depth, indent)
+				sb.AppendByte(b'}')
+			}
+		}
+		return .Ok(.())
+	}
+	var allLower = true
+	for m, _ in item.operations {
+		if m != "delete" && m != "get" && m != "head" && m != "options" && m != "patch" &&
+				m != "post" && m != "put" && m != "trace" {
+			allLower = false
+			break
+		}
+	}
+	sb.AppendByte(b'{')
+	let first = if allLower {
+		try WritePathItemCanonicalOps(sb, item, indent, depth, maxDepth)
+	} else {
+		try WritePathItemMixedOps(sb, item, indent, depth, maxDepth)
+	}
+	if !first && indent > 0 {
+		sb.AppendByte(b'\n')
+		WriteJsonIndent(sb, depth, indent)
+	}
+	sb.AppendByte(b'}')
+	.Ok(.())
+}

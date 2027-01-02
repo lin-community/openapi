@@ -1,0 +1,157 @@
+//! Zero-CDN, script-free, XSS-safe standalone HTML documentation renderer.
+
+fun RenderZeroCdnOperationHtml(sb: StringBuilder, method: String, path: String, op: Operation) {
+	sb.Append(#"  <section class="card">\#n    <div><span class="badge">"#)
+	EscapeHtmlInto(method, sb)
+	sb.Append("</span><code>")
+	EscapeHtmlInto(path, sb)
+	sb.Append("</code></div>\n")
+	if op.summary.Len() > 0 {
+		sb.Append("    <p>")
+		EscapeHtmlInto(op.summary, sb)
+		sb.Append("</p>\n")
+	}
+	if op.description.Len() > 0 {
+		sb.Append("    <p>")
+		EscapeHtmlInto(op.description, sb)
+		sb.Append("</p>\n")
+	}
+	if op.parameters.Len() > 0 {
+		sb.Append("    <ul>\n")
+		var qi: I64 = 0
+		for qi < op.parameters.Len() {
+			let param = op.parameters[qi]
+			sb.Append("      <li><code>")
+			EscapeHtmlInto(param.name, sb)
+			sb.Append("</code> (")
+			EscapeHtmlInto(param.location.AsWire(), sb)
+			sb.Append(")")
+			if param.description.Len() > 0 {
+				sb.Append(": ")
+				EscapeHtmlInto(param.description, sb)
+			}
+			sb.Append("</li>\n")
+			qi += 1
+		}
+		sb.Append("    </ul>\n")
+	}
+	let sortedCodes = op.responses.Keys()
+	SortStringsInPlace(sortedCodes)
+	sb.Append("    <ul>\n")
+	var ri: I64 = 0
+	for ri < sortedCodes.Len() {
+		let code = sortedCodes[ri]
+		match op.responses.Get(code) {
+			.Some(resp) => {
+				sb.Append("      <li><code>")
+				EscapeHtmlInto(code, sb)
+				sb.Append("</code>: ")
+				EscapeHtmlInto(resp.description, sb)
+				sb.Append("</li>\n")
+			}
+			.None => .()
+		}
+		ri += 1
+	}
+	sb.Append("    </ul>\n  </section>\n")
+}
+
+/// Validates and appends a zero-CDN, script-free, XSS-safe standalone HTML documentation page directly into `sb`.
+pub fun RenderZeroCdnDocsHtmlInto(doc: OpenApiDoc, sb: StringBuilder) -> Unit ! OpenApiError {
+	try doc.Validate()
+	sb.Append("""
+		<!DOCTYPE html>
+		<html lang="en">
+		<head>
+		  <meta charset="utf-8">
+		  <meta name="viewport" content="width=device-width, initial-scale=1">
+		  <title>
+		""")
+	EscapeHtmlInto(doc.info.title, sb)
+	sb.Append("</title>\n  <style>\n")
+	sb.Append("    body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#F8FAFC;color:#0F172A;margin:0;padding:24px;line-height:1.5}\n")
+	sb.Append("    main{max-width:960px;margin:0 auto}\n")
+	sb.Append("    .card{background:#FFF;border:1px solid #E2E8F0;border-radius:10px;padding:16px 20px;margin:12px 0}\n")
+	sb.Append("    .badge{display:inline-block;padding:2px 8px;border-radius:6px;background:#0EA5E9;color:#FFF;font-family:ui-monospace,monospace;font-size:12px;font-weight:600;text-transform:uppercase;margin-right:8px}\n")
+	sb.Append("    code{font-family:ui-monospace,monospace}\n")
+	sb.Append("""
+		  </style>
+		</head>
+		<body>
+		<main>
+		  <header class="card">
+		    <h1>
+		""")
+	EscapeHtmlInto(doc.info.title, sb)
+	sb.Append(" <small>")
+	EscapeHtmlInto(doc.info.version, sb)
+	sb.Append("</small></h1>\n")
+	if doc.info.summary.Len() > 0 {
+		sb.Append(#"    <p class="summary">"#)
+		EscapeHtmlInto(doc.info.summary, sb)
+		sb.Append("</p>\n")
+	}
+	if doc.info.description.Len() > 0 {
+		sb.Append(#"    <p class="description">"#)
+		EscapeHtmlInto(doc.info.description, sb)
+		sb.Append("</p>\n")
+	}
+	sb.Append("  </header>\n")
+	if doc.servers.Len() > 0 {
+		sb.Append(#"  <section class="card"><h2>Servers</h2><ul>\#n"#)
+		var si: I64 = 0
+		for si < doc.servers.Len() {
+			sb.Append("    <li><code>")
+			EscapeHtmlInto(doc.servers[si].url, sb)
+			sb.Append("</code>")
+			if doc.servers[si].description.Len() > 0 {
+				sb.Append(" &mdash; ")
+				EscapeHtmlInto(doc.servers[si].description, sb)
+			}
+			sb.Append("</li>\n")
+			si += 1
+		}
+		sb.Append("  </ul></section>\n")
+	}
+	let sortedPaths = doc.paths.Keys()
+	SortStringsInPlace(sortedPaths)
+	var pi: I64 = 0
+	for pi < sortedPaths.Len() {
+		let p = sortedPaths[pi]
+		match doc.paths.Get(p) {
+			.Some(item) => {
+				let sortedMethods = item.operations.Keys()
+				SortStringsInPlace(sortedMethods)
+				var mi: I64 = 0
+				for mi < sortedMethods.Len() {
+					let m = sortedMethods[mi]
+					match item.operations.Get(m) {
+						.Some(op) => RenderZeroCdnOperationHtml(sb, m, p, op)
+						.None => .()
+					}
+					mi += 1
+				}
+			}
+			.None => .()
+		}
+		pi += 1
+	}
+	sb.Append("</main>\n</body>\n</html>\n")
+	.Ok(.())
+}
+
+/// Validates and renders a zero-CDN, script-free, XSS-safe standalone HTML documentation page
+/// directly from an `OpenApiDoc`. Every user-controlled text field (title, summary, description,
+/// servers, tags, paths, parameters, and responses) is strictly HTML-escaped.
+pub fun RenderZeroCdnDocsHtml(doc: OpenApiDoc) -> String ! OpenApiError {
+	let sb = StringBuilder.WithCapacity(1024 + doc.paths.Len() * 256)
+	try RenderZeroCdnDocsHtmlInto(doc, sb)
+	.Ok(sb.Build())
+}
+
+def OpenApiDoc {
+	/// Renders a zero-CDN, script-free, XSS-safe standalone HTML documentation page for this spec.
+	pub fun RenderDocsHtml(self) -> String ! OpenApiError {
+		RenderZeroCdnDocsHtml(self)
+	}
+}

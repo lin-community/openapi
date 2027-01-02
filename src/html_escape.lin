@@ -1,0 +1,219 @@
+//! XSS-safe HTML and JavaScript string escaping utilities and DOM ID validation.
+
+/// Appends HTML-escaped text/attribute content (`&`, `<`, `>`, `"`, `'`) directly into `sb`,
+/// bulk-copying clean byte runs without intermediate allocations.
+pub fun EscapeHtmlInto(s: String, sb: StringBuilder) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b <= b'>' && (b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'') {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'&' {
+				sb.Append("&amp;")
+			} else if b == b'<' {
+				sb.Append("&lt;")
+			} else if b == b'>' {
+				sb.Append("&gt;")
+			} else if b == b'"' {
+				sb.Append("&quot;")
+			} else {
+				sb.Append("&#39;")
+			}
+			chunkStart = i + 1
+		}
+		i += 1
+	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+}
+
+/// Escapes HTML text and quoted attribute special characters (`&`, `<`, `>`, `"`, `'`).
+pub fun EscapeHtml(s: String) -> String {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var first: I64 = -1
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b <= b'>' && (b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'') {
+			first = i
+			break
+		}
+		i += 1
+	}
+	if first < 0 {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n + 16)
+	EscapeHtmlInto(s, sb)
+	sb.Build()
+}
+
+/// Appends a JS-string-escaped value directly into `sb`, neutralizing quotes, backslashes,
+/// control bytes, `<`, `>`, `/`, `&`, and U+2028/U+2029 without intermediate allocations.
+pub fun EscapeJsStringInto(s: String, sb: StringBuilder) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	let hex = "0123456789abcdef"
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b > b'>' && b != b'\\' && b < 0x7Fu8 {
+			i += 1
+			continue
+		}
+		let isSep = b == 0xE2u8 && i + 2 < n && bytes[i + 1] == 0x80u8 &&
+			(bytes[i + 2] == 0xA8u8 || bytes[i + 2] == 0xA9u8)
+		let needsEsc = b < 0x20u8 || b == 0x7Fu8 || b == b'\\' || b == b'"' || b == b'\'' || b == b'<' ||
+			b == b'>' || b == b'/' || b == b'&' || isSep
+		if needsEsc {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\'' {
+				sb.Append("\\u0027")
+			} else if b == b'<' {
+				sb.Append("\\u003c")
+			} else if b == b'>' {
+				sb.Append("\\u003e")
+			} else if b == b'/' {
+				sb.Append("\\/")
+			} else if b == b'&' {
+				sb.Append("\\u0026")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if isSep {
+				if bytes[i + 2] == 0xA8u8 {
+					sb.Append("\\u2028")
+				} else {
+					sb.Append("\\u2029")
+				}
+				i += 2
+			} else {
+				let hi = ((b as I64) >> 4) & 15
+				let lo = (b as I64) & 15
+				sb.Append("\\u00")
+				sb.AppendByte(hex.ByteAt(hi))
+				sb.AppendByte(hex.ByteAt(lo))
+			}
+			chunkStart = i + 1
+		}
+		i += 1
+	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+}
+
+/// Fused HTML-then-JS escaping equivalent to `EscapeJsString(EscapeHtml(s))` with zero intermediate strings.
+fun AppendEscapeHtmlThenJs(s: String, sb: StringBuilder) {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	let hex = "0123456789abcdef"
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b > b'>' && b != b'\\' && b < 0x7Fu8 {
+			i += 1
+			continue
+		}
+		let isSep = b == 0xE2u8 && i + 2 < n && bytes[i + 1] == 0x80u8 &&
+			(bytes[i + 2] == 0xA8u8 || bytes[i + 2] == 0xA9u8)
+		let needsEsc = b < 0x20u8 || b == 0x7Fu8 || b == b'\\' || b == b'"' || b == b'\'' || b == b'<' ||
+			b == b'>' || b == b'/' || b == b'&' || isSep
+		if needsEsc {
+			if i > chunkStart {
+				sb.AppendSlice(bytes[chunkStart..i])
+			}
+			if b == b'&' {
+				sb.Append("\\u0026amp;")
+			} else if b == b'<' {
+				sb.Append("\\u0026lt;")
+			} else if b == b'>' {
+				sb.Append("\\u0026gt;")
+			} else if b == b'"' {
+				sb.Append("\\u0026quot;")
+			} else if b == b'\'' {
+				sb.Append("\\u0026#39;")
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'/' {
+				sb.Append("\\/")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if isSep {
+				if bytes[i + 2] == 0xA8u8 {
+					sb.Append("\\u2028")
+				} else {
+					sb.Append("\\u2029")
+				}
+				i += 2
+			} else {
+				let hi = ((b as I64) >> 4) & 15
+				let lo = (b as I64) & 15
+				sb.Append("\\u00")
+				sb.AppendByte(hex.ByteAt(hi))
+				sb.AppendByte(hex.ByteAt(lo))
+			}
+			chunkStart = i + 1
+		}
+		i += 1
+	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bytes[chunkStart..n])
+	}
+}
+
+/// Escapes a string for safe embedding inside a double-quoted JavaScript string literal
+/// inside an inline `<script>` tag (neutralizing quotes, backslashes, control bytes,
+/// `<`, `>`, `/`, and U+2028/U+2029).
+pub fun EscapeJsString(s: String) -> String {
+	let sb = StringBuilder.WithCapacity(s.Len() + 16)
+	EscapeJsStringInto(s, sb)
+	sb.Build()
+}
+
+fun ValidateDomId(domId: String) -> Unit ! OpenApiError {
+	let bytes = domId.Bytes()
+	let n = bytes.Len()
+	if n == 0 || n > 64 {
+		return .Err(OpenApiError.New(.InvalidSpec, "Swagger DOM id must be 1..64 bytes"))
+	}
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'-' || b == b'_'
+		if !ok {
+			return .Err(OpenApiError.New(.InvalidSpec, "Swagger DOM id contains invalid character"))
+		}
+		i += 1
+	}
+	.Ok(.())
+}
